@@ -22,6 +22,9 @@ const en = {
   created:
     'Account created. Select its clinics and save each membership below.',
   saved: 'Membership saved.',
+  deleted: 'Account deleted.',
+  deleteAccount: 'Delete account',
+  confirmDelete: 'Are you sure you want to permanently delete this account?',
   failed:
     'Could not confirm the result. Refresh and check before retrying.',
   exists:
@@ -67,6 +70,9 @@ const ar: typeof en = {
   created:
     'تم إنشاء الحساب. حدّد عياداته واحفظ العضوية لكل عيادة من تحت.',
   saved: 'تم حفظ العضوية.',
+  deleted: 'تم حذف الحساب بنجاح.',
+  deleteAccount: 'حذف الحساب',
+  confirmDelete: 'هل أنت متأكد من حذف هذا الحساب نهائيًا؟',
   failed:
     'تعذر تأكيد النتيجة. حدّث البيانات وراجعها قبل إعادة المحاولة.',
   exists:

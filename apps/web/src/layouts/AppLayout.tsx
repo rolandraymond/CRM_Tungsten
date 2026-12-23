@@ -21,6 +21,7 @@ import {
   UserCheck,
   Award,
   Sparkles,
+  Smartphone,
 } from 'lucide-react';
 
 import { authClient } from '../lib/auth-client';
@@ -107,21 +108,33 @@ export default function AppLayout({
     (crmUserRole === 'manager' && isClientBrand)
   );
 
-  const effectiveClinicUser = !isClientBrand && Boolean(
+  const hasCrmAccess = Boolean(
+    adminStatus.data?.is_admin ||
+    adminStatus.data?.is_owner ||
+    adminStatus.data?.is_manager ||
+    adminStatus.data?.is_sales ||
+    adminStatus.data?.is_company_owner ||
+    adminStatus.data?.is_company_manager ||
+    adminStatus.data?.is_client_company ||
+    isClientBrand ||
+    crmUserRole
+  );
+  const hasClinicAccess = Boolean(
     isClinicUser ||
     adminStatus.data?.is_clinic_user ||
-    (adminStatus.data &&
-     !adminStatus.data.is_admin &&
-     !adminStatus.data.is_owner &&
-     !adminStatus.data.is_manager &&
-     !adminStatus.data.is_sales &&
-     !adminStatus.data.is_company_owner &&
-     !adminStatus.data.is_company_manager &&
-     !adminStatus.data.is_client_company &&
-     !adminStatus.data.is_client_brand &&
-     !adminStatus.data.is_brand_owner &&
-     !adminStatus.data.is_brand_manager &&
-     adminStatus.data.clinic_name)
+    adminStatus.data?.clinic_name
+  );
+  const isTungstenPlatformOwner = Boolean(
+    (adminStatus.data?.is_admin || adminStatus.data?.is_owner || isAdmin) &&
+    activeWorkspace?.workspace_type !== 'client_company' &&
+    activeWorkspace?.workspace_type !== 'client_brand'
+  );
+  const canSwitchView = (hasCrmAccess && hasClinicAccess) || isTungstenPlatformOwner;
+  const onClinicRoute = !location.pathname.startsWith('/crm');
+
+  const effectiveClinicUser = !isClientBrand && Boolean(
+    (hasClinicAccess && !hasCrmAccess) ||
+    (canSwitchView && onClinicRoute)
   );
 
   const isPlatformAdmin = !effectiveClinicUser && Boolean(adminStatus.data?.is_admin);
@@ -314,7 +327,7 @@ export default function AppLayout({
       to: '/crm/companies',
       label: ar ? 'الشركات والعيادات' : 'Companies & Clinics',
       icon: Building2,
-      roles: ['owner', 'manager'],
+      roles: ['owner'],
     },
     {
       id: 'deals',
@@ -385,6 +398,41 @@ export default function AppLayout({
                 <span className="hidden sm:inline-flex rounded-xl bg-purple-500/10 border border-purple-500/30 px-2.5 py-1 text-xs font-bold text-purple-600 shadow-sm">
                   {ar ? 'عيادات تنجستين' : 'Tungsten Clinics'}
                 </span>
+              )}
+              <NavLink
+                to="/mobile-app"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500/10 border border-amber-500/30 px-2.5 py-1 text-xs font-bold text-amber-700 hover:bg-amber-500/20 transition shadow-sm"
+              >
+                <Smartphone className="h-3.5 w-3.5" />
+                <span>APP</span>
+              </NavLink>
+              {canSwitchView && (
+                <NavLink
+                  to={
+                    effectiveClinicUser
+                      ? adminStatus.data?.is_sales && !adminStatus.data?.is_manager && !adminStatus.data?.is_owner
+                        ? '/crm/contacts'
+                        : '/crm/dashboard'
+                      : '/overview'
+                  }
+                  className={
+                    effectiveClinicUser
+                      ? 'inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-1 text-xs font-bold text-white hover:bg-amber-600 transition shadow-sm'
+                      : 'inline-flex items-center gap-1.5 rounded-xl bg-purple-600 px-3 py-1 text-xs font-bold text-white hover:bg-purple-700 transition shadow-sm'
+                  }
+                >
+                  {effectiveClinicUser ? (
+                    <>
+                      <LayoutDashboard className="h-3.5 w-3.5" />
+                      <span>{ar ? 'واجهة الـ CRM' : 'CRM View'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Building2 className="h-3.5 w-3.5" />
+                      <span>{ar ? 'واجهة العيادة' : 'Clinic View'}</span>
+                    </>
+                  )}
+                </NavLink>
               )}
             </div>
 
@@ -476,8 +524,8 @@ export default function AppLayout({
               );
             })}
 
-            {/* Preserved Clinic System Tabs (Chats & Booking Calendar & Admin) */}
-            {!isClientCompany && (isOwner || !isCrmUser) && (
+            {/* Preserved Clinic System Tabs (Chats & Booking Calendar shown only in Clinic View) */}
+            {!isClientCompany && !isCrmUser && (
               <NavLink
                 to="/chats"
                 className={({ isActive }) =>
@@ -493,7 +541,7 @@ export default function AppLayout({
               </NavLink>
             )}
 
-            {!isClientCompany && clinic && clinic.id !== '00000000-0000-0000-0000-000000000000' && (isAdmin || clinic.role !== 'doctor') && (
+            {!isClientCompany && !isCrmUser && clinic && clinic.id !== '00000000-0000-0000-0000-000000000000' && (isAdmin || clinic.role !== 'doctor') && (
               <NavLink
                 to="/booking/calendar"
                 className={({ isActive }) =>

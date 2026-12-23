@@ -68,7 +68,6 @@ export function ContactFormModal({
   const [businessInstagram, setBusinessInstagram] = useState(contact?.business_instagram || '');
   const [businessFacebook, setBusinessFacebook] = useState(contact?.business_facebook || '');
   const [companyId, setCompanyId] = useState(contact?.company_id || '');
-  const [createNewEntity, setCreateNewEntity] = useState(false);
 
   // Optional Manual Package Price & Name
   const [packageName, setPackageName] = useState(
@@ -132,32 +131,7 @@ export function ContactFormModal({
     setSubmitting(true);
     setDuplicateError(null);
     try {
-      let finalCompanyId = companyId || null;
-
-      // If user typed a new clinic/company name and wants it saved as a persistent organization
-      if (createNewEntity && businessName.trim()) {
-        try {
-          const newCompRes = await apiFetch<{ data: CrmCompany }>(
-            `/api/crm/workspaces/${activeWorkspace.id}/companies`,
-            {
-              method: 'POST',
-              body: JSON.stringify({
-                company_name: businessName.trim(),
-                industry: clientCategory === 'individual' ? 'براند شخصي' : clientCategory === 'clinic' ? 'عيادة طبية' : 'شركة تجارية',
-                city: city || null,
-                address: clinicAddress || null,
-                phone: phoneNumber || businessPhone || null,
-                website: website || null,
-              }),
-            }
-          );
-          if (newCompRes?.data?.id) {
-            finalCompanyId = newCompRes.data.id;
-          }
-        } catch (compErr) {
-          console.warn('[Auto-create company/clinic note]', compErr);
-        }
-      }
+      const finalCompanyId = companyId || null;
 
       const payload: Record<string, any> = {
         lead_id: leadId || `LEAD-${Date.now()}`,
@@ -528,7 +502,6 @@ export function ContactFormModal({
                             if (selected.phone) setBusinessPhone(selected.phone);
                             if (selected.website) setWebsite(selected.website);
                           }
-                          setCreateNewEntity(false);
                         }
                       }}
                       className="w-full rounded-xl border border-line bg-surface p-2.5 text-ink font-bold"
@@ -544,18 +517,6 @@ export function ContactFormModal({
                       💡 يمكنك اختيار عيادة مسجلة مسبقاً لربط أكثر من دكتور بنفس العيادة.
                     </p>
                   </div>
-
-                  {!companyId && (
-                    <label className="flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={createNewEntity}
-                        onChange={(e) => setCreateNewEntity(e.target.checked)}
-                        className="rounded accent-amber-500"
-                      />
-                      <span>حفظ كعيادة جديدة في صفحة المنشآت لربط أطباء آخرين بها مستقبلاً</span>
-                    </label>
-                  )}
                 </div>
               )}
 
@@ -577,7 +538,6 @@ export function ContactFormModal({
                             if (selected.city) setCity(selected.city);
                             if (selected.address) setClinicAddress(selected.address);
                           }
-                          setCreateNewEntity(false);
                         }
                       }}
                       className="w-full rounded-xl border border-line bg-surface p-2.5 text-ink font-bold"
@@ -590,18 +550,6 @@ export function ContactFormModal({
                       ))}
                     </select>
                   </div>
-
-                  {!companyId && (
-                    <label className="flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={createNewEntity}
-                        onChange={(e) => setCreateNewEntity(e.target.checked)}
-                        className="rounded accent-amber-500"
-                      />
-                      <span>حفظ كشركة جديدة في صفحة المنشآت لربط موظفين آخرين بها</span>
-                    </label>
-                  )}
                 </div>
               )}
 

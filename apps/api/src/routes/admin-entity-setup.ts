@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { getDatabaseAdmin, createUserDatabaseClient } from '../lib/database.js';
+import { runAsService } from '../lib/postgres.js';
 
 export const adminEntitySetupRouter = Router();
 
@@ -71,7 +72,9 @@ adminEntitySetupRouter.get('/companies-setup', async (_req: Request, res: Respon
     // Auto-ensure each commercial company has an active client_company workspace
     const wsList = workspaces ? [...workspaces] : [];
     for (const comp of commercialCompanies) {
-      const hasWs = wsList.some(w => w.name === comp.company_name || w.id === comp.workspace_id);
+      const hasWs = wsList.some(
+        w => w.workspace_type === 'client_company' && (w.name === comp.company_name || w.id === comp.workspace_id)
+      );
       if (!hasWs) {
         const domain = `${comp.company_name.toLowerCase().replace(/[^a-z0-9]/g, '') || 'company'}.com`;
         const { data: newWs } = await admin
@@ -90,6 +93,21 @@ adminEntitySetupRouter.get('/companies-setup', async (_req: Request, res: Respon
       }
     }
 
+    // Identify Tungsten internal / platform admin accounts (read-only, unassigned role in client companies)
+    const tungstenInternalIds = new Set(
+      wsList.filter(w => w.workspace_type === 'tungsten_internal').map(w => w.id)
+    );
+    const tungstenUserIdSet = new Set<string>(
+      (memberships || []).filter(m => tungstenInternalIds.has(m.workspace_id)).map(m => m.user_id)
+    );
+    const platformAdmins = await runAsService(async client => {
+      const resAdmins = await client.query('SELECT user_id FROM private.platform_admins');
+      return resAdmins.rows.map((r: { user_id: string }) => r.user_id);
+    });
+    for (const uid of platformAdmins) {
+      tungstenUserIdSet.add(uid);
+    }
+
     return res.json({
       data: {
         companies: commercialCompanies,
@@ -98,6 +116,7 @@ adminEntitySetupRouter.get('/companies-setup', async (_req: Request, res: Respon
         memberships: memberships || [],
         users,
         services: services || [],
+        tungsten_user_ids: Array.from(tungstenUserIdSet),
       },
     });
   } catch (err: any) {
@@ -106,7 +125,7 @@ adminEntitySetupRouter.get('/companies-setup', async (_req: Request, res: Respon
 });
 
 const companyUserSchema = z.object({
-  company_id: z.string().uuid(),
+  company_id: z.string().min(1),
   full_name: z.string().trim().min(1).max(200),
   email: z.string().email().trim().toLowerCase(),
   password: z.string().min(12).max(128),
@@ -135,13 +154,24 @@ adminEntitySetupRouter.post('/companies-setup/users', async (req: Request, res: 
       return res.status(404).json({ error: 'الشركة غير موجودة' });
     }
 
-    // 2. Ensure a dedicated workspace exists for this company
-    let targetWorkspaceId = company.workspace_id;
+    // 2. Ensure a dedicated client_company workspace exists for this company
+    let targetWorkspaceId: string | null = null;
+    if (company.workspace_id) {
+      const { data: linkedWs } = await admin
+        .from('crm_workspaces')
+        .select('id, workspace_type')
+        .eq('id', company.workspace_id)
+        .maybeSingle();
+      if (linkedWs?.workspace_type === 'client_company') {
+        targetWorkspaceId = linkedWs.id;
+      }
+    }
     if (!targetWorkspaceId) {
       const { data: existingWs } = await admin
         .from('crm_workspaces')
         .select('id')
         .eq('name', company.company_name)
+        .eq('workspace_type', 'client_company')
         .maybeSingle();
 
       if (existingWs) {
@@ -163,7 +193,7 @@ adminEntitySetupRouter.post('/companies-setup/users', async (req: Request, res: 
         targetWorkspaceId = newWs.id;
       }
 
-      // Link company to workspace
+      // Link company to its dedicated client_company workspace
       await admin
         .from('crm_companies')
         .update({ workspace_id: targetWorkspaceId })
@@ -242,8 +272,8 @@ adminEntitySetupRouter.post('/companies-setup/users', async (req: Request, res: 
 
 adminEntitySetupRouter.put('/companies-setup/membership', async (req: Request, res: Response) => {
   const schema = z.object({
-    workspace_id: z.string().uuid(),
-    user_id: z.string().uuid(),
+    workspace_id: z.string().min(1),
+    user_id: z.string().min(1),
     role: z.enum(['company_owner', 'company_manager', 'sales', 'owner', 'manager']),
     is_active: z.boolean(),
   });
@@ -254,16 +284,33 @@ adminEntitySetupRouter.put('/companies-setup/membership', async (req: Request, r
   }
 
   try {
+    const isTungstenCore = await runAsService(async client => {
+      const r = await client.query(
+        `SELECT EXISTS(SELECT 1 FROM private.platform_admins WHERE user_id = $1)
+             OR EXISTS(SELECT 1 FROM public.crm_workspace_members m
+                         JOIN public.crm_workspaces w ON w.id = m.workspace_id
+                        WHERE m.user_id = $1 AND w.workspace_type = 'tungsten_internal') AS core`,
+        [parsed.data.user_id]
+      );
+      return Boolean(r.rows[0]?.core);
+    });
+    if (isTungstenCore) {
+      return res.status(403).json({ error: 'لا يمكن تعديل صلاحيات حسابات تنجستن الأساسية من داخل الشركة' });
+    }
+
     const admin = getDatabaseAdmin();
     const { data, error } = await admin
       .from('crm_workspace_members')
-      .update({
-        role: parsed.data.role,
-        is_active: parsed.data.is_active,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('workspace_id', parsed.data.workspace_id)
-      .eq('user_id', parsed.data.user_id)
+      .upsert(
+        {
+          workspace_id: parsed.data.workspace_id,
+          user_id: parsed.data.user_id,
+          role: parsed.data.role,
+          is_active: parsed.data.is_active,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'workspace_id,user_id' }
+      )
       .select()
       .single();
 
@@ -284,6 +331,20 @@ adminEntitySetupRouter.delete('/companies-setup/membership', async (req: Request
   }
 
   try {
+    const isTungstenCore = await runAsService(async client => {
+      const r = await client.query(
+        `SELECT EXISTS(SELECT 1 FROM private.platform_admins WHERE user_id = $1)
+             OR EXISTS(SELECT 1 FROM public.crm_workspace_members m
+                         JOIN public.crm_workspaces w ON w.id = m.workspace_id
+                        WHERE m.user_id = $1 AND w.workspace_type = 'tungsten_internal') AS core`,
+        [user_id]
+      );
+      return Boolean(r.rows[0]?.core);
+    });
+    if (isTungstenCore) {
+      return res.status(403).json({ error: 'لا يمكن حذف حسابات تنجستن الأساسية من الشركة' });
+    }
+
     const admin = getDatabaseAdmin();
     const { error } = await admin
       .from('crm_workspace_members')
@@ -638,13 +699,16 @@ adminEntitySetupRouter.put('/individuals-setup/membership', async (req: Request,
     const admin = getDatabaseAdmin();
     const { data, error } = await admin
       .from('crm_workspace_members')
-      .update({
-        role: parsed.data.role,
-        is_active: parsed.data.is_active,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('workspace_id', parsed.data.workspace_id)
-      .eq('user_id', parsed.data.user_id)
+      .upsert(
+        {
+          workspace_id: parsed.data.workspace_id,
+          user_id: parsed.data.user_id,
+          role: parsed.data.role,
+          is_active: parsed.data.is_active,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'workspace_id,user_id' }
+      )
       .select()
       .single();
 

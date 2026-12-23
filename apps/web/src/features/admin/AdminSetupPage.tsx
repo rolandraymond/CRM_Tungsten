@@ -54,9 +54,10 @@ export default function AdminSetupPage({
   token: string;
 }) {
   const { i18n } = useTranslation();
+  const ar = i18n.resolvedLanguage === 'ar';
 
   const c = adminCopy[
-    i18n.resolvedLanguage === 'ar' ? 'ar' : 'en'
+    ar ? 'ar' : 'en'
   ];
 
   const query = useGet<Setup>('/api/admin/setup', token);
@@ -147,25 +148,25 @@ export default function AdminSetupPage({
   return (
     <main className="page-backdrop min-h-dvh p-4 sm:p-8">
       <div className="mx-auto max-w-5xl">
-        <header className="mb-8 flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
-          <div className="flex flex-wrap items-center gap-2">
+        <header className="mb-8 flex items-center justify-between gap-3 border-b border-line pb-4">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-x-auto whitespace-nowrap py-0.5">
             <Link className="control text-xs font-bold" to="/crm/dashboard">
-              ← العودة للـ CRM
+              {ar ? '← العودة للـ CRM' : '← Back to CRM'}
             </Link>
             <span className="rounded-xl px-3 py-1.5 text-xs font-bold bg-amber-500 text-white shadow-sm">
-              🏥 العملاء والخدمات (العيادات)
+              🏥 {ar ? 'العملاء والخدمات (العيادات)' : 'Clients & Services'}
             </span>
             <Link
               className="rounded-xl px-3 py-1.5 text-xs font-medium text-muted hover:bg-surface hover:text-ink transition"
               to="/admin/companies-setup"
             >
-              🏢 حسابات وموظفي الشركات
+              🏢 {ar ? 'حسابات وموظفي الشركات' : 'Company Accounts'}
             </Link>
             <Link
               className="rounded-xl px-3 py-1.5 text-xs font-medium text-muted hover:bg-surface hover:text-ink transition"
               to="/admin/individuals-setup"
             >
-              👤 حسابات وموظفي الأفراد
+              👤 {ar ? 'حسابات وموظفي الأفراد' : 'Individual Accounts'}
             </Link>
             <Link
               className="rounded-xl px-3 py-1.5 text-xs font-medium text-muted hover:bg-surface hover:text-ink transition"

@@ -3,6 +3,7 @@ import { hybridBookingFailure } from '../../routes/hybrid-booking.js';
 import { z } from 'zod';
 
 import { requireAuth } from '../../middleware/require-auth.js';
+import { emitChatWebhook } from '../../lib/chat-webhook.js';
 import { createUserDatabaseClient } from '../../lib/database.js';
 
 import {
@@ -536,6 +537,14 @@ leadsRouter.post('/:leadId/notes', requireAuth, async (req, res) => {
       });
       return;
     }
+
+    emitChatWebhook({
+      eventType: 'lead.note_added',
+      sourceId: `lead_note_${data}`,
+      title: `ملاحظة على Lead (${leadId.data})`,
+      content: body.data.note,
+      metadata: { table: 'lead_notes', leadId: leadId.data, noteId: data, authorId: auth.userId },
+    });
 
     res.status(201).json({
       data: { note_id: data },

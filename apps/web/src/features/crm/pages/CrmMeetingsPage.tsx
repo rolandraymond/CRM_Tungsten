@@ -177,10 +177,10 @@ export default function CrmMeetingsPage() {
                       statusColors[m.meeting_status || 'محجوز']
                     }`}
                   >
-                    <option value="محجوز">محجوز</option>
-                    <option value="حضر">حضر</option>
-                    <option value="لم يحضر">لم يحضر</option>
-                    <option value="ملغي">ملغي</option>
+                    <option value="محجوز">{tr('محجوز', 'Booked')}</option>
+                    <option value="حضر">{tr('حضر', 'Showed Up')}</option>
+                    <option value="لم يحضر">{tr('لم يحضر', 'No Show')}</option>
+                    <option value="ملغي">{tr('ملغي', 'Cancelled')}</option>
                   </select>
                 </div>
               </div>

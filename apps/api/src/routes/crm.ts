@@ -1,10 +1,46 @@
 import { Router, type Request, type Response } from 'express';
+import bcrypt from 'bcryptjs';
 import { requireAuth } from '../middleware/require-auth.js';
 import { createUserDatabaseClient, getDatabaseAdmin } from '../lib/database.js';
+import { runAsService } from '../lib/postgres.js';
 import { ensureClinicSynced } from '../lib/clinic-sync.js';
 import { ensureCompanyForConvertedClient } from '../lib/company-sync.js';
+import { emitChatWebhook } from '../lib/chat-webhook.js';
 
 export const crmRouter = Router();
+
+// Ensure crm_contacts_lead_status_check includes 'عقد' on both local and production DBs
+let leadStatusConstraintEnsured = false;
+async function ensureLeadStatusConstraint() {
+  if (leadStatusConstraintEnsured) return;
+  leadStatusConstraintEnsured = true;
+  try {
+    await runAsService(async (db) => {
+      const check = await db.query(`
+        SELECT pg_get_constraintdef(c.oid) AS def
+        FROM pg_constraint c
+        JOIN pg_class t ON t.oid = c.conrelid
+        JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = 'public'
+          AND t.relname = 'crm_contacts'
+          AND c.conname = 'crm_contacts_lead_status_check'
+        LIMIT 1;
+      `);
+      const def = String(check.rows[0]?.def || '');
+      if (def.includes('عقد')) return;
+
+      await db.query(`
+        ALTER TABLE public.crm_contacts DROP CONSTRAINT IF EXISTS crm_contacts_lead_status_check;
+        ALTER TABLE public.crm_contacts ADD CONSTRAINT crm_contacts_lead_status_check
+          CHECK (lead_status IN ('جديد', 'قيد المتابعة', 'عقد', 'تم الفوز', 'عميل', 'خاسر'));
+      `);
+    });
+  } catch (err: any) {
+    leadStatusConstraintEnsured = false;
+    console.warn('[CRM] Could not ensure crm_contacts_lead_status_check:', err?.message || err);
+  }
+}
+void ensureLeadStatusConstraint();
 
 crmRouter.use(requireAuth);
 
@@ -315,7 +351,7 @@ crmRouter.patch('/workspaces/:workspaceId/members/:memberUserId', async (req: Re
   try {
     const { client, userId } = getClient(res);
     const { workspaceId, memberUserId } = req.params;
-    const { role, manager_id, is_active } = req.body;
+    const { role, manager_id, is_active, password } = req.body;
 
     // Permissions check: Only Owner, Moderator, or Platform Admin can edit accounts
     const { data: statusData } = await client.rpc('crm_internal_user_status');
@@ -351,6 +387,32 @@ crmRouter.patch('/workspaces/:workspaceId/members/:memberUserId', async (req: Re
 
     if (error) {
       return res.status(400).json({ error: error.message });
+    }
+
+    if (typeof password === 'string' && password.length > 0) {
+      const isActualOwner = Boolean(
+        statusData?.is_owner ||
+        statusData?.is_admin ||
+        callerMember?.role === 'owner' ||
+        callerMember?.role === 'company_owner'
+      );
+      if (!isActualOwner) {
+        return res.status(403).json({
+          error: 'عذراً، تعديل كلمة المرور مقتصر على المالك (Owner) فقط.',
+        });
+      }
+      if (password.length < 6 || Buffer.byteLength(password) > 72) {
+        return res.status(400).json({
+          error: 'كلمة المرور يجب أن تكون 6 أحرف على الأقل (وحتى 72 بايت).',
+        });
+      }
+      const hashed = await bcrypt.hash(password, 12);
+      await runAsService((pgClient) =>
+        pgClient.query(
+          'UPDATE auth.users SET encrypted_password = $1, updated_at = now() WHERE id = $2 AND deleted_at IS NULL',
+          [hashed, memberUserId]
+        )
+      );
     }
 
     return res.json({ data });
@@ -632,6 +694,20 @@ crmRouter.post('/workspaces/:workspaceId/contacts', async (req: Request<{ worksp
       }
     }
 
+    emitChatWebhook({
+      eventType: 'contact.created',
+      sourceId: `crm_contact_${data.id}`,
+      title: `جهة اتصال: ${data.full_name || data.email || data.phone || data.id}`,
+      content: [
+        `الاسم: ${data.full_name || '-'}`,
+        data.clinic_or_company_name ? `العيادة/الشركة: ${data.clinic_or_company_name}` : null,
+        data.specialty ? `التخصص: ${data.specialty}` : null,
+        data.lead_status ? `الحالة: ${data.lead_status}` : null,
+        data.notes ? `ملاحظات: ${data.notes}` : null,
+      ].filter(Boolean).join('\n'),
+      metadata: { table: 'crm_contacts', workspaceId, contactId: data.id, createdBy: userId },
+    });
+
     return res.status(201).json({ data });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
@@ -720,10 +796,11 @@ crmRouter.get('/workspaces/:workspaceId/contacts/:id', async (req: Request, res:
       (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
     );
 
-    // Associated company
+    // Associated company (use adminClient so Sales/Manager see Owner-created companies linked to their contact)
+    const adminClient = getDatabaseAdmin();
     let company: any = null;
     if (contact.company_id) {
-      const { data: comp } = await client
+      const { data: comp } = await adminClient
         .from('crm_companies')
         .select('*')
         .eq('workspace_id', workspaceId)
@@ -733,7 +810,6 @@ crmRouter.get('/workspaces/:workspaceId/contacts/:id', async (req: Request, res:
     }
 
     // Enrich user names & emails
-    const adminClient = getDatabaseAdmin();
     const uids = new Set<string>();
     if (contact.created_by) uids.add(contact.created_by);
     if (contact.contact_owner_id) uids.add(contact.contact_owner_id);
@@ -961,6 +1037,20 @@ crmRouter.patch('/workspaces/:workspaceId/contacts/:id', async (req: Request<{ w
       }
     }
 
+    emitChatWebhook({
+      eventType: 'contact.updated',
+      sourceId: `crm_contact_${data.id}`,
+      title: `جهة اتصال: ${data.full_name || data.email || data.phone || data.id}`,
+      content: [
+        `الاسم: ${data.full_name || '-'}`,
+        data.clinic_or_company_name ? `العيادة/الشركة: ${data.clinic_or_company_name}` : null,
+        data.specialty ? `التخصص: ${data.specialty}` : null,
+        data.lead_status ? `الحالة: ${data.lead_status}` : null,
+        data.notes ? `ملاحظات: ${data.notes}` : null,
+      ].filter(Boolean).join('\n'),
+      metadata: { table: 'crm_contacts', workspaceId, contactId: data.id, updatedBy: userId },
+    });
+
     return res.json({ data });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
@@ -1178,11 +1268,27 @@ crmRouter.delete('/workspaces/:workspaceId/contacts/:id', async (req: Request, r
 
 crmRouter.get('/workspaces/:workspaceId/companies', async (req: Request, res: Response) => {
   try {
-    const { client } = getClient(res);
+    const { client, userId } = getClient(res);
     const { workspaceId } = req.params;
-    const { q, company_owner_id, limit = 50, offset = 0 } = req.query;
+    const { q, company_owner_id, limit = 200, offset = 0 } = req.query;
 
-    let query = client
+    const { data: statusData } = await client.rpc('crm_internal_user_status');
+    const isPlatformAdmin = Boolean(statusData?.is_owner || statusData?.is_admin);
+    if (!isPlatformAdmin) {
+      const { data: mem } = await client
+        .from('crm_workspace_members')
+        .select('id')
+        .eq('workspace_id', workspaceId)
+        .eq('user_id', userId)
+        .eq('is_active', true)
+        .maybeSingle();
+      if (!mem) {
+        return res.status(403).json({ error: 'غير مصرح لك بعرض منشآت مساحة العمل هذه.' });
+      }
+    }
+
+    const adminClient = getDatabaseAdmin();
+    let query = adminClient
       .from('crm_companies')
       .select('*', { count: 'exact' })
       .eq('workspace_id', workspaceId);
@@ -1214,6 +1320,21 @@ crmRouter.post('/workspaces/:workspaceId/companies', async (req: Request, res: R
     const { client, userId } = getClient(res);
     const { workspaceId } = req.params;
     const body = req.body;
+
+    const { data: statusData } = await client.rpc('crm_internal_user_status');
+    const isPlatformOwner = Boolean(statusData?.is_owner || statusData?.is_admin);
+    const { data: callerMember } = await client
+      .from('crm_workspace_members')
+      .select('role')
+      .eq('workspace_id', workspaceId)
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    if (!isPlatformOwner && callerMember?.role !== 'owner') {
+      return res.status(403).json({
+        error: 'عذراً، إنشاء الشركات والعيادات مقتصر على المالك (Owner) فقط.',
+      });
+    }
 
     const companyData = {
       workspace_id: workspaceId,
@@ -1908,6 +2029,25 @@ crmRouter.post('/workspaces/:workspaceId/activities', async (req: Request, res: 
     if (error) {
       return res.status(400).json({ error: error.message });
     }
+
+    emitChatWebhook({
+      eventType: 'activity.created',
+      sourceId: `crm_activity_${data.id}`,
+      title: `نشاط (${data.activity_type}): ${data.title}`,
+      content: [
+        `النوع: ${data.activity_type} | العنوان: ${data.title}`,
+        `الحالة: ${data.completion_status}`,
+        data.details ? `التفاصيل: ${data.details}` : null,
+      ].filter(Boolean).join('\n'),
+      metadata: {
+        table: 'crm_activities',
+        workspaceId,
+        activityId: data.id,
+        contactId: data.contact_id,
+        companyId: data.company_id,
+        dealId: data.deal_id,
+      },
+    });
 
     return res.status(201).json({ data });
   } catch (err: any) {

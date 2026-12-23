@@ -60,8 +60,26 @@ clinicsRouter.get('/', requireAuth, async (_req, res) => {
     (memberships.data ?? []).map(item => [item.clinic_id, item.role]),
   );
 
+  // Exclude legacy auto-generated "عيادة د. <specialty>" rows that aren't real clinics in crm_companies
+  let filteredClinics = data ?? [];
+  const autoPrefixed = filteredClinics.filter((c) => c.name?.startsWith('عيادة د. '));
+  if (autoPrefixed.length > 0) {
+    const admin = getDatabaseAdmin();
+    const [{ data: crmComps }, { data: crmConts }] = await Promise.all([
+      admin.from('crm_companies').select('company_name'),
+      admin.from('crm_contacts').select('medical_specialty').not('medical_specialty', 'is', null),
+    ]);
+    const realCompanyNames = new Set((crmComps ?? []).map((x: any) => String(x.company_name || '').trim()));
+    const specialtyNames = new Set((crmConts ?? []).map((x: any) => `عيادة د. ${String(x.medical_specialty || '').trim()}`));
+    filteredClinics = filteredClinics.filter((c) => {
+      if (!c.name?.startsWith('عيادة د. ')) return true;
+      if (realCompanyNames.has(c.name.trim())) return true;
+      return !specialtyNames.has(c.name.trim());
+    });
+  }
+
   res.status(200).json({
-    data: (data ?? []).map(clinic => ({
+    data: filteredClinics.map(clinic => ({
       ...clinic,
       role: roles.get(clinic.id) ?? 'platform_admin',
     })),
