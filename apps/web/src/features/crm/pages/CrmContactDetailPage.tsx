@@ -91,6 +91,11 @@ export default function CrmContactDetailPage({ mode = 'client' }: { mode?: 'clie
   const [newDealStage, setNewDealStage] = useState<DealStage>('مكالمة');
   const [creatingDeal, setCreatingDeal] = useState(false);
 
+  // Custom Package Price State (Sales enters custom package & price)
+  const [customPlanName, setCustomPlanName] = useState('');
+  const [customPlanPrice, setCustomPlanPrice] = useState('');
+  const [customPlanNotes, setCustomPlanNotes] = useState('');
+
   // Load Contact Details
   const loadContact = useCallback(async () => {
     if (!activeWorkspace || !id) return;
@@ -739,12 +744,17 @@ export default function CrmContactDetailPage({ mode = 'client' }: { mode?: 'clie
                 )}
                 <button
                   type="button"
-                  onClick={() => setShowPlanSelectorModal(true)}
+                  onClick={() => {
+                    setCustomPlanName(activePlan?.plan_name || `باقة ${contact.full_name}`);
+                    setCustomPlanPrice(activePlan?.price ? String(activePlan.price) : '');
+                    setCustomPlanNotes(activePlan?.description || '');
+                    setShowPlanSelectorModal(true);
+                  }}
                   className="px-2.5 py-1 rounded-xl bg-white/10 hover:bg-white/20 text-slate-300 text-[11px] font-bold transition flex items-center gap-1 cursor-pointer border border-white/10"
-                  title={tr('تغيير أو اختيار باقة أخرى', 'Change or select another plan')}
+                  title={tr('تعديل الباقة والسعر', 'Edit package & price')}
                 >
                   <RefreshCw className="h-3 w-3 text-amber-400" />
-                  <span>{tr('تغيير الباقة', 'Change Plan')}</span>
+                  <span>{tr('تعديل الباقة / السعر', 'Edit Package / Price')}</span>
                 </button>
               </div>
             </div>
@@ -867,7 +877,12 @@ export default function CrmContactDetailPage({ mode = 'client' }: { mode?: 'clie
           </div>
           <button
             type="button"
-            onClick={() => setShowPlanSelectorModal(true)}
+            onClick={() => {
+              setCustomPlanName(`باقة ${contact.full_name}`);
+              setCustomPlanPrice('');
+              setCustomPlanNotes('');
+              setShowPlanSelectorModal(true);
+            }}
             className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-sm cursor-pointer"
           >
             <Plus className="h-4 w-4" />
@@ -1393,7 +1408,7 @@ export default function CrmContactDetailPage({ mode = 'client' }: { mode?: 'clie
                   className="mt-2 inline-flex items-center gap-1 text-xs font-bold text-amber-600 hover:underline"
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  <span>{tr('تخصيص باقة للعميل (25,000 ج.م)', 'Assign Package (25,000 EGP)')}</span>
+                  <span>{tr('تخصيص باقة وسعر للعميل', 'Assign Package & Price')}</span>
                 </button>
               </div>
             )}
@@ -1740,15 +1755,15 @@ export default function CrmContactDetailPage({ mode = 'client' }: { mode?: 'clie
         </div>
       )}
 
-      {/* 6. PLAN SELECTOR & ACTIVATION MODAL */}
+      {/* 6. CUSTOM PACKAGE & PRICE MODAL (SALES SETS PRICE) */}
       {showPlanSelectorModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="w-full max-w-4xl rounded-3xl border border-slate-700/80 bg-slate-900 p-6 text-white shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto" dir="rtl">
+          <div className="w-full max-w-lg rounded-3xl border border-slate-700/80 bg-slate-900 p-6 text-white shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto" dir={dir}>
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <div className="flex items-center gap-2">
                 <Package className="h-5 w-5 text-amber-400" />
                 <h3 className="text-base font-black text-white">
-                  اختيار وتفعيل باقة تسويقية للعميل: {contact.full_name}
+                  {tr(`تحديد باقة وسعر للعميل: ${contact.full_name}`, `Set Package & Price: ${contact.full_name}`)}
                 </h3>
               </div>
               <button
@@ -1760,240 +1775,103 @@ export default function CrmContactDetailPage({ mode = 'client' }: { mode?: 'clie
             </div>
 
             <p className="text-xs text-slate-300">
-              اختر إحدى الباقات الرسمية المعتمدة لربطها وتثبيتها في ملف العميل. يمكنك اعتمادها وتفعيلها كعميل رسمي مباشرة (Deals - تم الفوز) أو حفظها كعرض سعر مقترح قيد التفاوض.
+              {tr(
+                'أدخل اسم الباقة والسعر المتفق عليه مع العميل، ثم اعتمدها مباشرة كصفقة مفعلة أو احفظها كعرض سعر مقترح.',
+                'Enter the agreed package name and price for this client, then approve it directly or save it as a proposal.'
+              )}
             </p>
 
-            {(() => {
-              const avail = activePlan?.available_plans;
-              const starterPlan = avail?.starter;
-              const growthPlan = avail?.growth;
-              const premiumPlan = avail?.premium;
+            <div className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-300 mb-1.5">
+                  {tr('اسم الباقة / العرض *', 'Package Name *')}
+                </label>
+                <input
+                  type="text"
+                  value={customPlanName}
+                  onChange={(e) => setCustomPlanName(e.target.value)}
+                  placeholder={tr('مثال: باقة إدارة السوشيال ميديا وتصوير الريلز', 'e.g. Social Media & Reels Package')}
+                  className="w-full rounded-xl border border-white/15 bg-white/5 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 outline-none focus:border-amber-400"
+                />
+              </div>
 
-              const sPrice = starterPlan?.price ?? 16450;
-              const gPrice = growthPlan?.price ?? 37550;
-              const pPrice = premiumPlan?.price ?? 56250;
+              <div>
+                <label className="block text-xs font-bold text-slate-300 mb-1.5">
+                  {tr('السعر (ج.م) *', 'Price (EGP) *')}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={customPlanPrice}
+                  onChange={(e) => setCustomPlanPrice(e.target.value)}
+                  placeholder="25000"
+                  className="w-full rounded-xl border border-white/15 bg-white/5 px-3.5 py-2.5 text-sm font-mono text-white placeholder:text-slate-500 outline-none focus:border-amber-400"
+                />
+              </div>
 
-              const sName = starterPlan?.name || 'الباقة الأساسية (Starter)';
-              const gName = growthPlan?.name || 'باقة النمو والمضاعفة (Growth)';
-              const pName = premiumPlan?.name || 'الباقة الاحترافية الشاملة (Premium)';
+              <div>
+                <label className="block text-xs font-bold text-slate-300 mb-1.5">
+                  {tr('تفاصيل / مخرجات الباقة (اختياري)', 'Deliverables / Notes (Optional)')}
+                </label>
+                <textarea
+                  rows={3}
+                  value={customPlanNotes}
+                  onChange={(e) => setCustomPlanNotes(e.target.value)}
+                  placeholder={tr('اكتب تفاصيل الخدمات أو المخرجات المتفق عليها...', 'Write agreed deliverables or service details...')}
+                  className="w-full rounded-xl border border-white/15 bg-white/5 px-3.5 py-2.5 text-xs text-white placeholder:text-slate-500 outline-none focus:border-amber-400"
+                />
+              </div>
 
-              const sServices = (starterPlan?.services && starterPlan.services.length > 0)
-                ? starterPlan.services
-                : [
-                    { id: '1', title: 'منشورات كاروسيل تفاعلية', quantity: 3, unit_price: 3150, total_price: 9450, description: '3 منشورات كاروسيل تعليمية مكثفة' },
-                    { id: '2', title: 'إدارة صفحة تيك توك', quantity: 1, unit_price: 7000, total_price: 7000, description: 'إدارة متخصصة لصفحة تيك توك' },
-                  ];
-
-              const gServices = (growthPlan?.services && growthPlan.services.length > 0)
-                ? growthPlan.services
-                : [
-                    { id: '1', title: 'منشورات كاروسيل تفاعلية', quantity: 5, unit_price: 3150, total_price: 15750, description: '5 منشورات كاروسيل استراتيجية' },
-                    { id: '2', title: 'إدارة صفحة تيك توك', quantity: 1, unit_price: 7000, total_price: 7000, description: 'إدارة شاملة لصفحة تيك توك' },
-                    { id: '3', title: 'حالة فيديو (Video Case)', quantity: 4, unit_price: 2500, total_price: 10000, description: '4 حالات فيديو احترافية' },
-                    { id: '4', title: 'حالة تصميم (Design Case)', quantity: 6, unit_price: 800, total_price: 4800, description: '6 حالات تصميم نوعية' },
-                  ];
-
-              const pServices = (premiumPlan?.services && premiumPlan.services.length > 0)
-                ? premiumPlan.services
-                : [
-                    { id: '1', title: 'منشورات كاروسيل تفاعلية', quantity: 7, unit_price: 3150, total_price: 22050, description: '7 منشورات كاروسيل متقدمة' },
-                    { id: '2', title: 'إدارة صفحة تيك توك', quantity: 1, unit_price: 7000, total_price: 7000, description: 'استراتيجية هيمنة كاملة لتيك توك' },
-                    { id: '3', title: 'حالة فيديو (Video Case)', quantity: 6, unit_price: 2500, total_price: 15000, description: '6 حالات فيديو ريلز استراتيجية' },
-                    { id: '4', title: 'حالة تصميم (Design Case)', quantity: 8, unit_price: 800, total_price: 6400, description: '8 حالات تصميم مكثفة' },
-                    { id: '5', title: 'ستوري تفاعلية (30 ستوري)', quantity: 1, unit_price: 3000, total_price: 3000, description: 'باقة ستوري تفاعلية متقدمة' },
-                    { id: '6', title: 'حالة محتوى (Content Case)', quantity: 8, unit_price: 350, total_price: 2800, description: 'صياغة 8 نصوص وسيناريوهات متقدمة' },
-                  ];
-
-              return (
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  {/* Plan 1: Starter */}
-                  <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4.5 flex flex-col justify-between space-y-4 hover:border-amber-400/50 transition">
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-amber-400">البداية السريعة</span>
-                        <span className="text-[10px] font-mono text-slate-400 bg-white/5 px-2 py-0.5 rounded">Starter</span>
-                      </div>
-                      <h4 className="text-sm font-black text-white">{sName}</h4>
-                      <div className="text-xl font-black text-white tracking-tight">
-                        {sPrice.toLocaleString()} <span className="text-xs font-bold text-amber-400">ج.م / شهر</span>
-                      </div>
-                      <p className="text-[11px] text-slate-300 leading-relaxed">
-                        {starterPlan?.description || 'إيقاف تراجع الحساب ومعالجة معدل التفاعل والحفظ بأقل استثمار مالي.'}
-                      </p>
-                      <div className="border-t border-white/10 pt-2 space-y-1.5 text-[11px] text-slate-300">
-                        {sServices.slice(0, 3).map((it, idx) => (
-                          <div key={idx} className="flex items-center gap-1.5">
-                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                            <span>{it.title} ({it.quantity}×)</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="space-y-2 pt-2 border-t border-white/10">
-                      <button
-                        type="button"
-                        disabled={approvingPlan}
-                        onClick={() => void handleSavePlan({
-                          plan_name: sName,
-                          plan_tier: 'starter',
-                          plan_code: `SL-STARTER-${Date.now().toString().slice(-4)}`,
-                          pricing_location: activePlan?.pricing_location || 'تسعير القاهرة',
-                          price: sPrice,
-                          services: sServices,
-                          available_plans: avail,
-                        }, true)}
-                        className="w-full py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold transition flex items-center justify-center gap-1 cursor-pointer shadow-sm"
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        <span>اعتماد وتفعيل الآن ✅</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={approvingPlan}
-                        onClick={() => void handleSavePlan({
-                          plan_name: sName,
-                          plan_tier: 'starter',
-                          plan_code: `SL-STARTER-${Date.now().toString().slice(-4)}`,
-                          pricing_location: activePlan?.pricing_location || 'تسعير القاهرة',
-                          price: sPrice,
-                          services: sServices,
-                          available_plans: avail,
-                        }, false)}
-                        className="w-full py-2 rounded-xl bg-white/10 hover:bg-white/15 text-slate-300 text-xs font-bold transition flex items-center justify-center gap-1 cursor-pointer"
-                      >
-                        <span>حفظ كعرض سعر 📋</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Plan 2: Growth (Recommended) */}
-                  <div className="rounded-2xl border-2 border-amber-500/80 bg-white/[0.05] p-4.5 flex flex-col justify-between space-y-4 shadow-lg shadow-amber-500/5 relative">
-                    <span className="absolute -top-3 right-4 px-2.5 py-0.5 rounded-full text-[10px] font-black bg-amber-500 text-black shadow-xs">
-                      الأكثر طلباً ⭐
-                    </span>
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-amber-400">النمو والتوسع</span>
-                        <span className="text-[10px] font-mono text-slate-400 bg-white/5 px-2 py-0.5 rounded">Growth</span>
-                      </div>
-                      <h4 className="text-sm font-black text-white">{gName}</h4>
-                      <div className="text-xl font-black text-white tracking-tight">
-                        {gPrice.toLocaleString()} <span className="text-xs font-bold text-amber-400">ج.م / شهر</span>
-                      </div>
-                      <p className="text-[11px] text-slate-300 leading-relaxed">
-                        {growthPlan?.description || 'مضاعفة الوصول والتفاعل مع المحتوى وبناء حضور رقمي قوي ومستمر.'}
-                      </p>
-                      <div className="border-t border-white/10 pt-2 space-y-1.5 text-[11px] text-slate-300">
-                        {gServices.slice(0, 3).map((it, idx) => (
-                          <div key={idx} className="flex items-center gap-1.5">
-                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                            <span>{it.title} ({it.quantity}×)</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="space-y-2 pt-2 border-t border-white/10">
-                      <button
-                        type="button"
-                        disabled={approvingPlan}
-                        onClick={() => void handleSavePlan({
-                          plan_name: gName,
-                          plan_tier: 'growth',
-                          plan_code: `SL-GROWTH-${Date.now().toString().slice(-4)}`,
-                          pricing_location: activePlan?.pricing_location || 'تسعير القاهرة',
-                          price: gPrice,
-                          services: gServices,
-                          available_plans: avail,
-                        }, true)}
-                        className="w-full py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-black text-xs font-black transition flex items-center justify-center gap-1 cursor-pointer shadow-md"
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        <span>اعتماد وتفعيل الآن ✅</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={approvingPlan}
-                        onClick={() => void handleSavePlan({
-                          plan_name: gName,
-                          plan_tier: 'growth',
-                          plan_code: `SL-GROWTH-${Date.now().toString().slice(-4)}`,
-                          pricing_location: activePlan?.pricing_location || 'تسعير القاهرة',
-                          price: gPrice,
-                          services: gServices,
-                          available_plans: avail,
-                        }, false)}
-                        className="w-full py-2 rounded-xl bg-white/10 hover:bg-white/15 text-slate-300 text-xs font-bold transition flex items-center justify-center gap-1 cursor-pointer"
-                      >
-                        <span>حفظ كعرض سعر 📋</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Plan 3: Premium */}
-                  <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4.5 flex flex-col justify-between space-y-4 hover:border-amber-400/50 transition">
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-amber-400">السيطرة الكاملة</span>
-                        <span className="text-[10px] font-mono text-slate-400 bg-white/5 px-2 py-0.5 rounded">Premium</span>
-                      </div>
-                      <h4 className="text-sm font-black text-white">{pName}</h4>
-                      <div className="text-xl font-black text-white tracking-tight">
-                        {pPrice.toLocaleString()} <span className="text-xs font-bold text-amber-400">ج.م / شهر</span>
-                      </div>
-                      <p className="text-[11px] text-slate-300 leading-relaxed">
-                        {premiumPlan?.description || 'منظومة تسويق رقمي متكاملة تشمل تصوير ريلز وحملات إعلانية ممولة.'}
-                      </p>
-                      <div className="border-t border-white/10 pt-2 space-y-1.5 text-[11px] text-slate-300">
-                        {pServices.slice(0, 3).map((it, idx) => (
-                          <div key={idx} className="flex items-center gap-1.5">
-                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                            <span>{it.title} ({it.quantity}×)</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="space-y-2 pt-2 border-t border-white/10">
-                      <button
-                        type="button"
-                        disabled={approvingPlan}
-                        onClick={() => void handleSavePlan({
-                          plan_name: pName,
-                          plan_tier: 'premium',
-                          plan_code: `SL-PREMIUM-${Date.now().toString().slice(-4)}`,
-                          pricing_location: activePlan?.pricing_location || 'تسعير القاهرة',
-                          price: pPrice,
-                          services: pServices,
-                          available_plans: avail,
-                        }, true)}
-                        className="w-full py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold transition flex items-center justify-center gap-1 cursor-pointer shadow-sm"
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        <span>اعتماد وتفعيل الآن ✅</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={approvingPlan}
-                        onClick={() => void handleSavePlan({
-                          plan_name: pName,
-                          plan_tier: 'premium',
-                          plan_code: `SL-PREMIUM-${Date.now().toString().slice(-4)}`,
-                          pricing_location: activePlan?.pricing_location || 'تسعير القاهرة',
-                          price: pPrice,
-                          services: pServices,
-                          available_plans: avail,
-                        }, false)}
-                        className="w-full py-2 rounded-xl bg-white/10 hover:bg-white/15 text-slate-300 text-xs font-bold transition flex items-center justify-center gap-1 cursor-pointer"
-                      >
-                        <span>حفظ كعرض سعر 📋</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })()}
+              <div className="flex flex-col sm:flex-row gap-2.5 pt-2">
+                <button
+                  type="button"
+                  disabled={approvingPlan || !customPlanName.trim() || !(Number(customPlanPrice) > 0)}
+                  onClick={() =>
+                    void handleSavePlan(
+                      {
+                        plan_name: customPlanName.trim(),
+                        plan_tier: 'custom',
+                        plan_code: `CRM-PKG-${Date.now().toString().slice(-4)}`,
+                        pricing_location: activePlan?.pricing_location || tr('تسعير مخصص', 'Custom Pricing'),
+                        price: Number(customPlanPrice),
+                        description: customPlanNotes.trim() || undefined,
+                        services: customPlanNotes.trim()
+                          ? [{ id: '1', title: customPlanNotes.trim(), quantity: 1, unit_price: Number(customPlanPrice), total_price: Number(customPlanPrice) }]
+                          : [],
+                      },
+                      true
+                    )
+                  }
+                  className="flex-1 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-white text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  <span>{tr('اعتماد وتفعيل الباقة الآن', 'Assign & Approve Package')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={approvingPlan || !customPlanName.trim() || !(Number(customPlanPrice) > 0)}
+                  onClick={() =>
+                    void handleSavePlan(
+                      {
+                        plan_name: customPlanName.trim(),
+                        plan_tier: 'custom',
+                        plan_code: `CRM-PKG-${Date.now().toString().slice(-4)}`,
+                        pricing_location: activePlan?.pricing_location || tr('تسعير مخصص', 'Custom Pricing'),
+                        price: Number(customPlanPrice),
+                        description: customPlanNotes.trim() || undefined,
+                        services: customPlanNotes.trim()
+                          ? [{ id: '1', title: customPlanNotes.trim(), quantity: 1, unit_price: Number(customPlanPrice), total_price: Number(customPlanPrice) }]
+                          : [],
+                      },
+                      false
+                    )
+                  }
+                  className="flex-1 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 disabled:opacity-50 text-slate-200 text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <span>{tr('حفظ كعرض سعر مقترح', 'Save as Proposal')}</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
