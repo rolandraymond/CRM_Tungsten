@@ -30,6 +30,22 @@ The script generates the limited `crm_tungsten_app` login, creates a private `ap
 
 Open Vite's printed local address. Verify sign-in, a page refresh, the real clinics/memberships, agency workspace access, one deliberate new contact, and sign-out. The frontend needs no `VITE_SUPABASE_*` values. Do not run the dump import again on the now-populated database.
 
+## PR6 release migration (existing Native PostgreSQL databases)
+
+The two PR6 SQL files are valid PostgreSQL. Their location under `supabase/migrations/` does not require Supabase. Do not run the historical Supabase CLI migrations or re-run the native initializer on a populated database. This release adds a guarded native migration which also aligns record ownership/transfer and scoped company-owner permission functions, allows email-only contacts, and allows an unknown meeting status. No existing CRM records or account credentials are rewritten. The existing imported migration history records the native adaptation.
+
+First build and test the merged code on a disposable local database using the existing integration test guard. Take and verify a backup of the exact target database, then use the PostgreSQL administrator URL for the target database (path must be `/crm_tungsten`; preserve connection host/port/credentials). Enter the URL privately at the hidden prompt, never into Git or a chat.
+
+```bash
+python3 scripts/apply_pr6_native_migration.py --check
+python3 scripts/apply_pr6_native_migration.py --apply
+python3 scripts/apply_pr6_native_migration.py --check
+```
+
+The apply command requires explicit confirmation and executes the SQL in one transaction with a lock timeout. Stop if a command fails. Verify the migration history, five-company-role checks, lead_status constraint including عقد and عميل, nullable phone/meeting status, and the absence of a default booked meeting. The CRM application must continue to use the limited runtime login; no DDL is executed at API startup. Only deploy after the build and local schema/API tests pass.
+
+The web Leads Pipeline uses server search, server filters and 100-row pages. Dashboard and analytics counts use PostgreSQL aggregation under the authenticated role. Linked deals respect RLS. In this release, global account deletion and password resets require a platform administrator. The existing mobile build, full account lifecycle/deactivation, batch import/idempotency and country-aware contact normalization, and chat delivery policy remain follow-up work. Do not import the full workbook until the staging/dry-run and reconciliation plan is ready; a successful deployment alone is not a verified import.
+
 ## Railway cutover
 
 Copy the generated private `api.env` values into the **CRM application service** Variables, not into another app's service. The required settings are:

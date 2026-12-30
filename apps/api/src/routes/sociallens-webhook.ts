@@ -1,5 +1,5 @@
 import { Router, type Request, type Response } from 'express';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { requireAuth } from '../middleware/require-auth.js';
 import { requestContext } from '../lib/request-context.js';
 import { createUserDatabaseClient, getDatabaseAdmin } from '../lib/database.js';
@@ -547,9 +547,9 @@ sociallensWebhookRouter.post('/', async (req: Request, res: Response) => {
     } else {
       // Insert new contact
       isCreatedNew = true;
-      const effectiveLeadId = rawLeadId || `SL-${Date.now().toString().slice(-6)}`;
+      const effectiveLeadId = rawLeadId || `SL-${randomUUID()}`;
       const effectiveFullName = rawFullName || 'عميل SocialLens';
-      const effectivePhone = rawPhone || '01000000000';
+      const effectivePhone = rawPhone || null;
 
       const insertData: Record<string, any> = {
         workspace_id: workspaceId,

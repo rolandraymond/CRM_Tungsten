@@ -388,7 +388,7 @@ begin
   end if;
 
   v_role := private.get_crm_user_role(p_workspace_id, p_user_id);
-  return (v_role in ('company_owner', 'company_manager'));
+  return (v_role in ('company_owner', 'company_manager', 'owner'));
 end;
 $$;
 
@@ -492,7 +492,7 @@ begin
     raise exception 'INVALID_ROLE: % role is not permitted in Tungsten Internal workspace.', p_field_name using errcode = '22023';
   end if;
 
-  if v_ws_type = 'client_company' and v_target_role not in ('company_owner', 'company_manager') then
+  if v_ws_type = 'client_company' and v_target_role not in ('company_owner', 'company_manager', 'owner', 'manager', 'sales') then
     raise exception 'INVALID_ROLE: % role is not permitted in Company workspace.', p_field_name using errcode = '22023';
   end if;
 end;
@@ -530,7 +530,7 @@ create table if not exists public.crm_contacts (
   lead_id text not null,
   full_name text not null,
   job_title text,
-  phone_number text not null,
+  phone_number text,
   whatsapp_number text,
   business_phone text,
   company_phone text,
@@ -548,11 +548,11 @@ create table if not exists public.crm_contacts (
   branch_count int default 1,
   source_platform text not null,
   ad_id text not null,
-  lead_status text not null default 'جديد' check (lead_status in ('جديد', 'قيد المتابعة', 'عقد', 'تم الفوز', 'خاسر')),
+  lead_status text not null default 'جديد' check (lead_status in ('جديد', 'قيد المتابعة', 'عقد', 'تم الفوز', 'عميل', 'خاسر')),
   meeting_date timestamptz,
   follow_up_date timestamptz,
   activity_status text not null default 'معاودة الاتصال' check (activity_status in ('معاودة الاتصال', 'مهتم', 'اهتمام مستقبلي', 'غير مهتم', 'اجتماع')),
-  meeting_status text not null default 'محجوز' check (meeting_status in ('محجوز', 'لم يحضر', 'حضر', 'ملغي')),
+  meeting_status text check (meeting_status in ('محجوز', 'لم يحضر', 'حضر', 'ملغي')),
   contact_owner_id uuid not null references auth.users(id),
   company_id uuid,
   created_by uuid not null default auth.uid() references auth.users(id),
@@ -761,8 +761,8 @@ begin
     raise exception 'INVALID_ROLE: Tungsten Internal workspace only allows owner, manager, or sales.' using errcode = '22023';
   end if;
 
-  if v_ws_type = 'client_company' and new.role not in ('company_owner', 'company_manager') then
-    raise exception 'INVALID_ROLE: Company workspaces only allow company_owner or company_manager.' using errcode = '22023';
+  if v_ws_type = 'client_company' and new.role not in ('company_owner', 'company_manager', 'owner', 'manager', 'sales') then
+    raise exception 'INVALID_ROLE: Company workspaces only allow company_owner, company_manager, owner, manager, or sales.' using errcode = '22023';
   end if;
 
   return new;
@@ -845,7 +845,7 @@ begin
       raise exception 'INVALID_ROLE: Target owner has invalid role for Tungsten Internal workspace.' using errcode = '22023';
     end if;
 
-    if v_ws_type = 'client_company' and v_target_role not in ('company_owner', 'company_manager') then
+    if v_ws_type = 'client_company' and v_target_role not in ('company_owner', 'company_manager', 'owner', 'manager', 'sales') then
       raise exception 'INVALID_ROLE: Target owner has invalid role for Company workspace.' using errcode = '22023';
     end if;
 
@@ -1569,7 +1569,8 @@ $policies$;
 INSERT INTO supabase_migrations.schema_migrations(version, name, statements) VALUES
  ('20261111140000','tungsten_internal_crm',ARRAY['Applied native role adaptation']),
  ('20261111150000','tungsten_manager_setup_access',ARRAY['Applied native role adaptation']),
- ('20261111160000','tungsten_enterprise_crm_v58',ARRAY['Applied native role adaptation']);
+ ('20261111160000','tungsten_enterprise_crm_v58',ARRAY['Applied native role adaptation']),
+ ('20261230163200','pr6_native_roles_and_lead_status',ARRAY['Native adaptation of 20261210150000 and 20261214130000; includes record ownership, scoped owner permissions, and nullable contact phone/meeting status']);
 RESET ROLE;
 
 -- Abort the complete setup if any imported table loses or gains rows unexpectedly.

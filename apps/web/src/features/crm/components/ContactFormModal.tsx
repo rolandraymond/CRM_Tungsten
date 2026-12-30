@@ -43,7 +43,7 @@ export function ContactFormModal({
 
   // 1. Identity Fields
   const [leadId, setLeadId] = useState(
-    contact?.lead_id || `LEAD-${Math.floor(100000 + Math.random() * 900000)}`
+    contact?.lead_id || ''
   );
   const [fullName, setFullName] = useState(contact?.full_name || '');
   const [jobTitle, setJobTitle] = useState(
@@ -68,7 +68,6 @@ export function ContactFormModal({
   const [businessInstagram, setBusinessInstagram] = useState(contact?.business_instagram || '');
   const [businessFacebook, setBusinessFacebook] = useState(contact?.business_facebook || '');
   const [companyId, setCompanyId] = useState(contact?.company_id || '');
-  const [createNewEntity, setCreateNewEntity] = useState(false);
 
   // Optional Manual Package Price & Name
   const [packageName, setPackageName] = useState(
@@ -83,16 +82,16 @@ export function ContactFormModal({
   );
 
   // 3. Campaign & Pipeline Fields
-  const [sourcePlatform, setSourcePlatform] = useState(contact?.source_platform || 'Meta Ads');
-  const [adId, setAdId] = useState(contact?.ad_id || 'AD-CAMPAIGN-01');
+  const [sourcePlatform, setSourcePlatform] = useState(contact?.source_platform || 'Direct Traffic');
+  const [adId, setAdId] = useState(contact?.ad_id || '');
   const [leadStatus, setLeadStatus] = useState<LeadStatus>(
     contact?.lead_status || defaultLeadStatus || 'جديد'
   );
   const [activityStatus, setActivityStatus] = useState<ActivityStatus>(
     (contact?.activity_status as ActivityStatus) || 'معاودة الاتصال'
   );
-  const [meetingStatus, setMeetingStatus] = useState<MeetingStatus>(
-    contact?.meeting_status || 'محجوز'
+  const [meetingStatus, setMeetingStatus] = useState<MeetingStatus | ''>(
+    contact?.meeting_status || ''
   );
   const [ownerId, setOwnerId] = useState(contact?.contact_owner_id || '');
   const [meetingDate, setMeetingDate] = useState(
@@ -122,8 +121,8 @@ export function ContactFormModal({
       setActiveFormTab('identity');
       return;
     }
-    if (!phoneNumber.trim()) {
-      setDuplicateError('يرجى إدخال رقم الهاتف');
+    if (![phoneNumber, whatsappNumber, businessPhone, companyPhone, email].some(v => v.trim())) {
+      setDuplicateError('يرجى إدخال رقم هاتف أو بريد إلكتروني');
       setActiveFormTab('identity');
       return;
     }
@@ -132,38 +131,13 @@ export function ContactFormModal({
     setSubmitting(true);
     setDuplicateError(null);
     try {
-      let finalCompanyId = companyId || null;
-
-      // If user typed a new clinic/company name and wants it saved as a persistent organization
-      if (createNewEntity && businessName.trim()) {
-        try {
-          const newCompRes = await apiFetch<{ data: CrmCompany }>(
-            `/api/crm/workspaces/${activeWorkspace.id}/companies`,
-            {
-              method: 'POST',
-              body: JSON.stringify({
-                company_name: businessName.trim(),
-                industry: clientCategory === 'individual' ? 'براند شخصي' : clientCategory === 'clinic' ? 'عيادة طبية' : 'شركة تجارية',
-                city: city || null,
-                address: clinicAddress || null,
-                phone: phoneNumber || businessPhone || null,
-                website: website || null,
-              }),
-            }
-          );
-          if (newCompRes?.data?.id) {
-            finalCompanyId = newCompRes.data.id;
-          }
-        } catch (compErr) {
-          console.warn('[Auto-create company/clinic note]', compErr);
-        }
-      }
+      const finalCompanyId = companyId || null;
 
       const payload: Record<string, any> = {
-        lead_id: leadId || `LEAD-${Date.now()}`,
+        lead_id: leadId.trim() || undefined,
         full_name: fullName,
         job_title: jobTitle || (clientCategory === 'individual' ? 'عميل فردي' : null),
-        phone_number: phoneNumber,
+        phone_number: phoneNumber.trim() || null,
         whatsapp_number: whatsappNumber || null,
         business_phone: businessPhone || null,
         company_phone: companyPhone || null,
@@ -180,11 +154,11 @@ export function ContactFormModal({
         business_instagram: businessInstagram || null,
         business_facebook: businessFacebook || null,
         company_id: finalCompanyId,
-        source_platform: hidePipeline && !contact ? 'Direct Traffic' : (sourcePlatform || 'Meta Ads'),
+        source_platform: hidePipeline && !contact ? 'Direct Traffic' : (sourcePlatform || 'Direct Traffic'),
         ad_id: hidePipeline && !contact ? '-' : (adId || '-'),
         lead_status: leadStatus,
         activity_status: activityStatus,
-        meeting_status: meetingStatus,
+        meeting_status: meetingStatus || (meetingDate ? 'محجوز' : null),
         contact_owner_id: ownerId || null,
         meeting_date: meetingDate || null,
         follow_up_date: followUpDate || null,
@@ -368,23 +342,22 @@ export function ContactFormModal({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block font-medium text-muted mb-1">
-                    ID العميل (موحد مع موقع السيلز) *
+                    ID العميل (اختياري عند الإنشاء؛ يتم توليده تلقائياً)
                   </label>
                   <div className="flex gap-2">
                     <input
                       type="text"
                       value={leadId}
                       onChange={(e) => setLeadId(e.target.value)}
-                      required
-                      placeholder="LEAD-101"
+                      placeholder="Auto-generated / External ID"
                       className="w-full rounded-xl border border-line bg-surface p-2.5 font-mono text-ink"
                     />
                     <button
                       type="button"
-                      onClick={() => setLeadId(`LEAD-${Math.floor(100000 + Math.random() * 900000)}`)}
+                      onClick={() => setLeadId(contact?.lead_id || '')}
                       className="rounded-xl border border-line bg-surface/50 px-3 text-[11px] font-bold text-muted hover:text-ink"
                     >
-                      توليد
+                      تلقائي
                     </button>
                   </div>
                 </div>
@@ -426,12 +399,11 @@ export function ContactFormModal({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block font-medium text-muted mb-1">رقم الهاتف الأساسي *</label>
+                  <label className="block font-medium text-muted mb-1">رقم الهاتف الأساسي</label>
                   <input
                     type="text"
                     value={phoneNumber}
                     onChange={(e) => setPhoneNumber(e.target.value)}
-                    required
                     placeholder="010xxxxxxxx"
                     className="w-full rounded-xl border border-line bg-surface p-2.5 font-mono text-ink"
                   />
@@ -528,7 +500,6 @@ export function ContactFormModal({
                             if (selected.phone) setBusinessPhone(selected.phone);
                             if (selected.website) setWebsite(selected.website);
                           }
-                          setCreateNewEntity(false);
                         }
                       }}
                       className="w-full rounded-xl border border-line bg-surface p-2.5 text-ink font-bold"
@@ -544,18 +515,6 @@ export function ContactFormModal({
                       💡 يمكنك اختيار عيادة مسجلة مسبقاً لربط أكثر من دكتور بنفس العيادة.
                     </p>
                   </div>
-
-                  {!companyId && (
-                    <label className="flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={createNewEntity}
-                        onChange={(e) => setCreateNewEntity(e.target.checked)}
-                        className="rounded accent-amber-500"
-                      />
-                      <span>حفظ كعيادة جديدة في صفحة المنشآت لربط أطباء آخرين بها مستقبلاً</span>
-                    </label>
-                  )}
                 </div>
               )}
 
@@ -577,7 +536,6 @@ export function ContactFormModal({
                             if (selected.city) setCity(selected.city);
                             if (selected.address) setClinicAddress(selected.address);
                           }
-                          setCreateNewEntity(false);
                         }
                       }}
                       className="w-full rounded-xl border border-line bg-surface p-2.5 text-ink font-bold"
@@ -590,18 +548,6 @@ export function ContactFormModal({
                       ))}
                     </select>
                   </div>
-
-                  {!companyId && (
-                    <label className="flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={createNewEntity}
-                        onChange={(e) => setCreateNewEntity(e.target.checked)}
-                        className="rounded accent-amber-500"
-                      />
-                      <span>حفظ كشركة جديدة في صفحة المنشآت لربط موظفين آخرين بها</span>
-                    </label>
-                  )}
                 </div>
               )}
 
@@ -877,9 +823,10 @@ export function ContactFormModal({
                   <label className="block font-medium text-muted mb-1">حالة الاجتماع (Meeting Status)</label>
                   <select
                     value={meetingStatus}
-                    onChange={(e) => setMeetingStatus(e.target.value as MeetingStatus)}
+                    onChange={(e) => setMeetingStatus(e.target.value as MeetingStatus | '')}
                     className="w-full rounded-xl border border-line bg-surface p-2.5 text-ink"
                   >
+                    <option value="">غير محدد (Not scheduled)</option>
                     <option value="محجوز">محجوز (Booked)</option>
                     <option value="لم يحضر">لم يحضر (No show)</option>
                     <option value="حضر">حضر (Show up)</option>

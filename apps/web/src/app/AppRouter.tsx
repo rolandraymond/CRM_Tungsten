@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { useSession } from '../features/auth/useSession';
 import LoginPage from '../features/auth/LoginPage';
+import MobileAppPreviewPage from '../features/mobile-preview/MobileAppPreviewPage';
 import AppLayout from '../layouts/AppLayout';
 import OverviewPage from '../features/overview/OverviewPage';
 import LeadsPage from '../features/leads/LeadsPage';
@@ -73,17 +74,9 @@ export default function AppRouter() {
     adminStatus.data?.is_brand_owner ||
     adminStatus.data?.is_brand_manager
   );
-  const isClinicUser = Boolean(adminStatus.data?.is_clinic_user) ||
-    Boolean(
-      adminStatus.data &&
-      !isOwner &&
-      !isManager &&
-      !isSales &&
-      !isClientCompany &&
-      !isClientBrand &&
-      adminStatus.data.clinic_name
-    );
-  const isCrmUser = !isClinicUser && Boolean(isOwner || isManager || isSales || isClientCompany || isClientBrand);
+  const hasClinicAccess = Boolean(adminStatus.data?.is_clinic_user || adminStatus.data?.clinic_name);
+  const hasCrmAccess = Boolean(isOwner || isManager || isSales || isClientCompany || isClientBrand);
+  const isClinicUser = hasClinicAccess && !hasCrmAccess;
 
   function setupPage(page: React.ReactNode) {
     if (!session) return <Navigate to="/login" replace />;
@@ -149,9 +142,9 @@ export default function AppRouter() {
 
   const defaultLandingPath = isClinicUser
     ? '/overview'
-    : isSales
+    : isSales && !isOwner && !isManager
     ? '/crm/contacts'
-    : isOwner || isManager
+    : hasCrmAccess
     ? '/crm/dashboard'
     : '/overview';
 
@@ -165,6 +158,13 @@ export default function AppRouter() {
           ) : (
             <LoginPage />
           )
+        }
+      />
+
+      <Route
+        path="/mobile-app"
+        element={
+          session ? <MobileAppPreviewPage /> : <Navigate to="/login" replace />
         }
       />
 
@@ -253,10 +253,8 @@ export default function AppRouter() {
         <Route
           path="/overview"
           element={
-            isSales ? (
-              <Navigate to="/crm/contacts" replace />
-            ) : isCrmUser ? (
-              <Navigate to="/crm/dashboard" replace />
+            !hasClinicAccess && !isOwner ? (
+              <Navigate to={isSales && !isOwner && !isManager ? '/crm/contacts' : '/crm/dashboard'} replace />
             ) : (
               <OverviewPage />
             )
@@ -265,7 +263,7 @@ export default function AppRouter() {
         <Route
           path="/leads"
           element={
-            isCrmUser ? (
+            !hasClinicAccess && !isOwner ? (
               <Navigate to="/crm/contacts" replace />
             ) : (
               <LeadsPage />
@@ -302,7 +300,7 @@ export default function AppRouter() {
           <Route path="all-contacts/:id" element={<CrmContactDetailPage />} />
           <Route
             path="companies"
-            element={isSales ? <Navigate to="/crm/contacts" replace /> : <CrmCompaniesPage />}
+            element={!isOwner ? <Navigate to={isSales ? '/crm/contacts' : '/crm/dashboard'} replace /> : <CrmCompaniesPage />}
           />
           <Route path="leads" element={<Navigate to="/crm/contacts" replace />} />
           <Route path="pipeline" element={<Navigate to="/crm/contacts" replace />} />
