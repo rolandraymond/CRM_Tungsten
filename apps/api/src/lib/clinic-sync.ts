@@ -140,27 +140,6 @@ export async function syncAllCrmClinics(client?: NativeDatabaseClient, workspace
         await ensureClinicSynced(admin, cName);
       }
     }
-
-    // 2. Contacts with clinic / medical information (strictly clinical, ignore personal brands / individual clients)
-    const { data: contacts } = await admin
-      .from('crm_contacts')
-      .select('business_name, medical_specialty, clinic_address')
-      .not('medical_specialty', 'is', null);
-
-    for (const cont of contacts || []) {
-      const bName = cont.business_name?.trim();
-      if (bName && (bName.includes('فردي') || bName.includes('شخصي') || bName.includes('مستقل') || bName.includes('براند'))) {
-        continue;
-      }
-      const isExplicitClinic =
-        bName &&
-        (bName.includes('عياد') || bName.includes('مركز') || bName.includes('مجمع') || bName.includes('مستشفى'));
-
-      const name = isExplicitClinic ? bName : (cont.medical_specialty && !cont.medical_specialty.includes('فردي') ? `عيادة د. ${cont.medical_specialty}` : null);
-      if (name && !name.includes('فردي') && !name.includes('مستقل')) {
-        await ensureClinicSynced(admin, name);
-      }
-    }
   } catch (err) {
     console.error('[ClinicSync] syncAllCrmClinics error:', err);
   }

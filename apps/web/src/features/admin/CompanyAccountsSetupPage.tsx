@@ -1,5 +1,6 @@
 import { useState, useRef } from 'react';
 import { Link } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { useGet } from '../../hooks/useGet';
 import QueryState from '../../components/QueryState';
 import Preferences from '../../components/Preferences';
@@ -19,6 +20,8 @@ import {
   Users,
   Stethoscope,
   UserCheck,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 
 type Company = {
@@ -70,18 +73,30 @@ type CompaniesSetupData = {
     memberships: Membership[];
     users: UserItem[];
     services: ServiceItem[];
+    tungsten_user_ids?: string[];
   };
 };
 
-const ROLE_LABELS: Record<string, string> = {
+const ROLE_LABELS_AR: Record<string, string> = {
   company_owner: 'مالك الشركة (Owner - وصول وإدارة كاملة)',
   company_manager: 'مدير الشركة (Manager - إدارة الفريق والصفقات)',
+  manager: 'مدير مبيعات (Sales Manager - إدارة المبيعات والفريق)',
   sales: 'مسؤول مبيعات (Sales - رؤية العملاء والصفقات)',
   owner: 'مالك الشركة (Owner)',
-  manager: 'مدير العمليات (Operations Manager)',
+};
+
+const ROLE_LABELS_EN: Record<string, string> = {
+  company_owner: 'Company Owner (Full Access)',
+  company_manager: 'Company Manager (Team & Deals)',
+  manager: 'Sales Manager (Sales & Team)',
+  sales: 'Sales Rep (Leads & Deals)',
+  owner: 'Owner',
 };
 
 export default function CompanyAccountsSetupPage({ token }: { token: string }) {
+  const { i18n } = useTranslation();
+  const ar = i18n.resolvedLanguage === 'ar';
+  const ROLE_LABELS = ar ? ROLE_LABELS_AR : ROLE_LABELS_EN;
   const query = useGet<CompaniesSetupData>('/api/admin/companies-setup', token);
   const data = query.data?.data;
 
@@ -94,7 +109,8 @@ export default function CompanyAccountsSetupPage({ token }: { token: string }) {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [role, setRole] = useState<'company_owner' | 'company_manager' | 'sales'>('company_owner');
+  const [showPassword, setShowPassword] = useState(false);
+  const [role, setRole] = useState<'company_owner' | 'company_manager' | 'manager' | 'sales'>('company_owner');
 
   // New service form state
   const [serviceName, setServiceName] = useState('');
@@ -105,17 +121,18 @@ export default function CompanyAccountsSetupPage({ token }: { token: string }) {
     data?.companies[0] ||
     null;
 
-  // Find workspace for this company
+  // Find dedicated client_company workspace for this company
   const companyWorkspace = data?.workspaces.find(
-    w => w.name === company?.company_name || w.id === company?.workspace_id
+    w => w.workspace_type === 'client_company' && (w.id === company?.workspace_id || w.name === company?.company_name)
   );
 
-  // Members for this company workspace
-  const companyMemberships = companyWorkspace
-    ? (data?.memberships.filter(m => m.workspace_id === companyWorkspace.id) || [])
-    : [];
-
+  const tungstenUserIdSet = new Set(data?.tungsten_user_ids || []);
   const userMap = new Map((data?.users || []).map(u => [u.id, u]));
+
+  // Members added specifically to this company workspace (excluding Tungsten core accounts)
+  const companyMemberships = companyWorkspace
+    ? (data?.memberships.filter(m => m.workspace_id === companyWorkspace.id && !tungstenUserIdSet.has(m.user_id)) || [])
+    : [];
 
   // Auto-clear notices
   const showNotice = (type: 'success' | 'error', message: string) => {
@@ -275,17 +292,17 @@ export default function CompanyAccountsSetupPage({ token }: { token: string }) {
   }
 
   return (
-    <main className="page-backdrop min-h-dvh p-4 sm:p-8" dir="rtl">
+    <main className="page-backdrop min-h-dvh p-4 sm:p-8" dir={ar ? 'rtl' : 'ltr'}>
       <div className="mx-auto max-w-6xl">
         {/* Navigation Bar */}
-        <header className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
-          <div className="flex flex-wrap items-center gap-2">
+        <header className="mb-6 flex items-center justify-between gap-3 border-b border-line pb-4">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-x-auto whitespace-nowrap py-0.5">
             <Link
               to="/crm/dashboard"
               className="control flex items-center gap-1.5 text-xs font-bold bg-surface hover:bg-surface/80"
             >
-              <ArrowRight size={14} />
-              <span>العودة للوحة التحكم (CRM)</span>
+              <ArrowRight size={14} className={!ar ? 'rotate-180' : ''} />
+              <span>{ar ? 'العودة للوحة التحكم (CRM)' : 'Back to CRM'}</span>
             </Link>
 
             {/* Quick Switcher Tabs */}
@@ -294,12 +311,12 @@ export default function CompanyAccountsSetupPage({ token }: { token: string }) {
               className="rounded-xl px-3 py-1.5 text-xs font-medium text-muted hover:bg-surface hover:text-ink transition flex items-center gap-1.5"
             >
               <Stethoscope size={14} />
-              <span>العملاء والخدمات (العيادات)</span>
+              <span>{ar ? 'العملاء والخدمات (العيادات)' : 'Clients & Services'}</span>
             </Link>
 
             <span className="rounded-xl px-3 py-1.5 text-xs font-bold bg-amber-500 text-white shadow-sm flex items-center gap-1.5">
               <Building2 size={14} />
-              <span>حسابات وموظفي الشركات</span>
+              <span>{ar ? 'حسابات وموظفي الشركات' : 'Company Accounts'}</span>
             </span>
 
             <Link
@@ -307,7 +324,7 @@ export default function CompanyAccountsSetupPage({ token }: { token: string }) {
               className="rounded-xl px-3 py-1.5 text-xs font-medium text-muted hover:bg-surface hover:text-ink transition flex items-center gap-1.5"
             >
               <UserCheck size={14} />
-              <span>حسابات وموظفي الأفراد</span>
+              <span>{ar ? 'حسابات وموظفي الأفراد' : 'Individual Accounts'}</span>
             </Link>
 
             <Link
@@ -315,20 +332,11 @@ export default function CompanyAccountsSetupPage({ token }: { token: string }) {
               className="rounded-xl px-3 py-1.5 text-xs font-medium text-muted hover:bg-surface hover:text-ink transition flex items-center gap-1.5"
             >
               <Users size={14} />
-              <span>فريق عمل العيادات</span>
+              <span>{ar ? 'فريق عمل العيادات' : 'Clinics Team'}</span>
             </Link>
           </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              className="control flex items-center gap-1.5 text-xs font-bold"
-              disabled={busy || query.loading}
-              onClick={() => query.retry()}
-              title="تحديث البيانات"
-            >
-              <RefreshCw size={14} className={query.loading ? 'animate-spin' : ''} />
-              <span>تحديث</span>
-            </button>
+          <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
             <Preferences />
           </div>
         </header>
@@ -338,20 +346,33 @@ export default function CompanyAccountsSetupPage({ token }: { token: string }) {
           <div>
             <h1 className="text-2xl sm:text-3xl font-bold flex items-center gap-2 text-ink">
               <Building2 className="text-amber-500" size={28} />
-              <span>إدارة حسابات وموظفي الشركات</span>
+              <span>{ar ? 'إدارة حسابات وموظفي الشركات' : 'Company Accounts & Staff'}</span>
             </h1>
             <p className="text-sm text-muted mt-1">
-              إدارة الشركات التجارية، إنشاء حسابات الموظفين والمدراء، تعيين الصلاحيات، وتخصيص الباقات والخدمات
+              {ar
+                ? 'إدارة الشركات التجارية، إنشاء حسابات الموظفين والمدراء، تعيين الصلاحيات، وتخصيص الباقات والخدمات'
+                : 'Manage commercial companies, create staff & manager accounts, assign roles, and configure services'}
             </p>
           </div>
 
-          <Link
-            to="/crm/companies"
-            className="control text-xs font-bold text-amber-600 hover:text-amber-700 bg-amber-500/10 border-amber-500/30 flex items-center gap-1.5"
-          >
-            <Plus size={14} />
-            <span>+ إضافة شركة جديدة من صفحة الشركات</span>
-          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              className="control flex items-center gap-1.5 text-xs font-bold"
+              disabled={busy || query.loading}
+              onClick={() => query.retry()}
+              title={ar ? 'تحديث البيانات' : 'Refresh'}
+            >
+              <RefreshCw size={14} className={query.loading ? 'animate-spin' : ''} />
+              <span>{ar ? 'تحديث' : 'Refresh'}</span>
+            </button>
+            <Link
+              to="/crm/companies"
+              className="control text-xs font-bold text-amber-600 hover:text-amber-700 bg-amber-500/10 border-amber-500/30 flex items-center gap-1.5"
+            >
+              <Plus size={14} />
+              <span>{ar ? '+ إضافة شركة جديدة من صفحة الشركات' : '+ Add Company from Companies Page'}</span>
+            </Link>
+          </div>
         </div>
 
         {notice && (
@@ -373,13 +394,17 @@ export default function CompanyAccountsSetupPage({ token }: { token: string }) {
         ) : data.companies.length === 0 ? (
           <div className="glass p-12 text-center rounded-2xl">
             <Building2 className="mx-auto text-muted mb-3" size={48} />
-            <h3 className="text-lg font-bold text-ink mb-1">لا توجد شركات تجارية مسجلة حتى الآن</h3>
+            <h3 className="text-lg font-bold text-ink mb-1">
+              {ar ? 'لا توجد شركات تجارية مسجلة حتى الآن' : 'No commercial companies registered yet'}
+            </h3>
             <p className="text-sm text-muted mb-4">
-              يمكنك إضافة شركة تجارية جديدة من صفحة الشركات والعيادات للبدء في إدارة حساباتها وموظفيها
+              {ar
+                ? 'يمكنك إضافة شركة تجارية جديدة من صفحة الشركات والعيادات للبدء في إدارة حساباتها وموظفيها'
+                : 'Add a commercial company from the Companies & Clinics page to start managing its accounts'}
             </p>
             <Link to="/crm/companies" className="control bg-amber-500! text-white! font-bold inline-flex items-center gap-2">
               <Plus size={16} />
-              <span>إضافة شركة جديدة الآن</span>
+              <span>{ar ? 'إضافة شركة جديدة الآن' : 'Add Company Now'}</span>
             </Link>
           </div>
         ) : (
@@ -389,7 +414,7 @@ export default function CompanyAccountsSetupPage({ token }: { token: string }) {
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div className="min-w-64 flex-1">
                   <ChoiceSelect
-                    label="اختر الشركة لإدارة حساباتها وموظفيها:"
+                    label={ar ? 'اختر الشركة لإدارة حساباتها وموظفيها:' : 'Select a company to manage its accounts:'}
                     value={company?.id || ''}
                     disabled={busy}
                     onChange={setSelectedCompanyId}
@@ -407,13 +432,13 @@ export default function CompanyAccountsSetupPage({ token }: { token: string }) {
                       <span>{company.company_name}</span>
                     </span>
                     {company.industry && (
-                      <span className="text-muted">النشاط: {company.industry}</span>
+                      <span className="text-muted">{ar ? 'النشاط:' : 'Industry:'} {company.industry}</span>
                     )}
                     {company.phone && (
                       <span className="text-muted" dir="ltr">{company.phone}</span>
                     )}
                     {company.city && (
-                      <span className="text-muted">المدينة: {company.city}</span>
+                      <span className="text-muted">{ar ? 'المدينة:' : 'City:'} {company.city}</span>
                     )}
                   </div>
                 )}
@@ -427,7 +452,7 @@ export default function CompanyAccountsSetupPage({ token }: { token: string }) {
                 <div className="flex items-center justify-between mb-4 pb-2 border-b border-line">
                   <h2 className="text-lg font-bold flex items-center gap-2 text-ink">
                     <UserPlus className="text-amber-500" size={20} />
-                    <span>إضافة موظف / حساب جديد للشركة</span>
+                    <span>{ar ? 'إضافة موظف / حساب جديد للشركة' : 'Add New Staff / Account'}</span>
                   </h2>
                   <span className="text-xs text-muted">
                     {company?.company_name}
@@ -438,12 +463,12 @@ export default function CompanyAccountsSetupPage({ token }: { token: string }) {
                   <fieldset disabled={busy} className="grid gap-3.5">
                     <div>
                       <label className="text-xs font-bold text-ink block mb-1">
-                        اسم الموظف / ممثل الشركة:
+                        {ar ? 'اسم الموظف / ممثل الشركة:' : 'Staff / Representative Name:'}
                       </label>
                       <input
                         className="field w-full text-xs"
                         required
-                        placeholder="مثال: م. أحمد رضوان"
+                        placeholder={ar ? 'مثال: م. أحمد رضوان' : 'e.g. Ahmed Radwan'}
                         value={fullName}
                         onChange={e => setFullName(e.target.value)}
                       />
@@ -452,7 +477,7 @@ export default function CompanyAccountsSetupPage({ token }: { token: string }) {
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="text-xs font-bold text-ink block mb-1">
-                          البريد الإلكتروني (لتسجيل الدخول):
+                          {ar ? 'البريد الإلكتروني (لتسجيل الدخول):' : 'Email (Login):'}
                         </label>
                         <input
                           type="email"
@@ -467,30 +492,41 @@ export default function CompanyAccountsSetupPage({ token }: { token: string }) {
 
                       <div>
                         <label className="text-xs font-bold text-ink block mb-1">
-                          كلمة المرور:
+                          {ar ? 'كلمة المرور:' : 'Password:'}
                         </label>
-                        <input
-                          type="password"
-                          className="field w-full text-xs"
-                          required
-                          minLength={8}
-                          dir="ltr"
-                          placeholder="••••••••"
-                          value={password}
-                          onChange={e => setPassword(e.target.value)}
-                        />
+                        <div className="relative">
+                          <input
+                            type={showPassword ? 'text' : 'password'}
+                            className="field w-full text-xs pr-9"
+                            required
+                            minLength={8}
+                            dir="ltr"
+                            placeholder="••••••••"
+                            value={password}
+                            onChange={e => setPassword(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword(v => !v)}
+                            aria-label={showPassword ? (ar ? 'إخفاء كلمة المرور' : 'Hide password') : (ar ? 'إظهار كلمة المرور' : 'Show password')}
+                            className="absolute inset-y-0 right-0 flex items-center px-2.5 text-muted hover:text-ink transition"
+                          >
+                            {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                          </button>
+                        </div>
                       </div>
                     </div>
 
                     <div>
                       <ChoiceSelect
-                        label="الصلاحية والدور في الشركة:"
+                        label={ar ? 'الصلاحية والدور في الشركة:' : 'Role & Permissions in Company:'}
                         value={role}
                         disabled={busy}
                         onChange={v => setRole(v as any)}
                         options={[
                           { value: 'company_owner', label: ROLE_LABELS.company_owner },
                           { value: 'company_manager', label: ROLE_LABELS.company_manager },
+                          { value: 'manager', label: ROLE_LABELS.manager },
                           { value: 'sales', label: ROLE_LABELS.sales },
                         ]}
                       />
@@ -502,7 +538,7 @@ export default function CompanyAccountsSetupPage({ token }: { token: string }) {
                       className="control justify-center bg-amber-500! text-white! font-bold text-xs py-2.5 mt-2 flex items-center gap-1.5 shadow-sm hover:bg-amber-600 transition"
                     >
                       <UserPlus size={16} />
-                      <span>+ إنشاء الحساب وربطه بالشركة فوراً</span>
+                      <span>{ar ? '+ إنشاء الحساب وربطه بالشركة فوراً' : '+ Create & Link Account'}</span>
                     </button>
                   </fieldset>
                 </form>
@@ -513,17 +549,23 @@ export default function CompanyAccountsSetupPage({ token }: { token: string }) {
                 <div className="flex items-center justify-between mb-4 pb-2 border-b border-line">
                   <h2 className="text-lg font-bold flex items-center gap-2 text-ink">
                     <ShieldCheck className="text-amber-500" size={20} />
-                    <span>حسابات وموظفي الشركة الحاليين ({companyMemberships.length})</span>
+                    <span>
+                      {ar
+                        ? `حسابات وموظفي الشركة الحاليين (${companyMemberships.length})`
+                        : `Current Company Accounts (${companyMemberships.length})`}
+                    </span>
                   </h2>
                 </div>
 
-                {companyMemberships.length === 0 ? (
-                  <p className="text-sm text-muted text-center py-6">
-                    لا يوجد موظفون أو حسابات مرتبطة بهذه الشركة حتى الآن. استخدم النموذج أعلاه لإنشاء حساب جديد.
-                  </p>
-                ) : (
-                  <div className="grid gap-3">
-                    {companyMemberships.map(mem => {
+                <div className="grid gap-3">
+                  {companyMemberships.length === 0 ? (
+                    <p className="text-sm text-muted text-center py-4">
+                      {ar
+                        ? 'لا يوجد موظفون مضافون لهذه الشركة حتى الآن. استخدم النموذج أعلاه لإنشاء حساب جديد.'
+                        : 'No staff accounts added for this company yet. Use the form above to create one.'}
+                    </p>
+                  ) : (
+                    companyMemberships.map(mem => {
                       const u = userMap.get(mem.user_id);
                       return (
                         <div
@@ -532,7 +574,7 @@ export default function CompanyAccountsSetupPage({ token }: { token: string }) {
                         >
                           <div className="min-w-0">
                             <h4 className="text-xs font-bold text-ink">
-                              {u?.full_name || 'موظف في الشركة'}
+                              {u?.full_name || (ar ? 'موظف في الشركة' : 'Company Staff')}
                             </h4>
                             <p className="text-xs text-muted font-mono" dir="ltr">
                               {u?.email || mem.user_id}
@@ -557,9 +599,10 @@ export default function CompanyAccountsSetupPage({ token }: { token: string }) {
                                 )
                               }
                             >
-                              <option value="company_owner">مالك الشركة</option>
-                              <option value="company_manager">مدير الشركة</option>
-                              <option value="sales">مسؤول مبيعات</option>
+                              <option value="company_owner">{ar ? 'مالك الشركة' : 'Owner'}</option>
+                              <option value="company_manager">{ar ? 'مدير الشركة' : 'Manager'}</option>
+                              <option value="manager">{ar ? 'مدير مبيعات' : 'Sales Manager'}</option>
+                              <option value="sales">{ar ? 'مسؤول مبيعات' : 'Sales'}</option>
                             </select>
 
                             {/* Active switch */}
@@ -578,7 +621,7 @@ export default function CompanyAccountsSetupPage({ token }: { token: string }) {
                                 }
                               />
                               <span className={mem.is_active ? 'text-emerald-600 font-bold' : 'text-muted'}>
-                                {mem.is_active ? 'نشط' : 'معطل'}
+                                {mem.is_active ? (ar ? 'نشط' : 'Active') : (ar ? 'معطل' : 'Inactive')}
                               </span>
                             </label>
 
@@ -587,16 +630,16 @@ export default function CompanyAccountsSetupPage({ token }: { token: string }) {
                               className="control text-rose-500 hover:text-rose-700 hover:bg-rose-50 p-1.5"
                               disabled={busy}
                               onClick={() => handleRemoveMember(mem.workspace_id, mem.user_id)}
-                              title="إزالة الموظف"
+                              title={ar ? 'إزالة الموظف' : 'Remove Staff'}
                             >
                               <Trash2 size={14} />
                             </button>
                           </div>
                         </div>
                       );
-                    })}
-                  </div>
-                )}
+                    })
+                  )}
+                </div>
               </section>
             </div>
 
@@ -607,12 +650,14 @@ export default function CompanyAccountsSetupPage({ token }: { token: string }) {
                 <div className="flex items-center justify-between mb-4 pb-2 border-b border-line">
                   <h2 className="text-lg font-bold flex items-center gap-2 text-ink">
                     <Layers className="text-amber-500" size={20} />
-                    <span>باقات وخدمات الشركات</span>
+                    <span>{ar ? 'باقات وخدمات الشركات' : 'Company Packages & Services'}</span>
                   </h2>
                 </div>
 
                 <p className="text-xs text-muted mb-4">
-                  الخدمات والباقات الرقمية المفعلة في النظام التي يمكن تقديمها لعملاء الشركات:
+                  {ar
+                    ? 'الخدمات والباقات الرقمية المفعلة في النظام التي يمكن تقديمها لعملاء الشركات:'
+                    : 'Active digital services & packages available for commercial companies:'}
                 </p>
 
                 <div className="grid gap-2 max-h-72 overflow-y-auto mb-5 pe-1">
@@ -626,7 +671,7 @@ export default function CompanyAccountsSetupPage({ token }: { token: string }) {
                         <span className="text-[10px] text-muted font-mono">{srv.service_code}</span>
                       </div>
                       <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-emerald-500/10 text-emerald-700">
-                        متاح للتعاقد
+                        {ar ? 'متاح للتعاقد' : 'Available'}
                       </span>
                     </div>
                   ))}
@@ -635,13 +680,13 @@ export default function CompanyAccountsSetupPage({ token }: { token: string }) {
                 {/* Form to add custom service */}
                 <form onSubmit={handleAddService} className="pt-3 border-t border-line">
                   <label className="text-xs font-bold text-ink block mb-1">
-                    إضافة خدمة أو باقة مخصصة جديدة:
+                    {ar ? 'إضافة خدمة أو باقة مخصصة جديدة:' : 'Add Custom Service or Package:'}
                   </label>
                   <div className="flex gap-2">
                     <input
                       className="field flex-1 text-xs"
                       required
-                      placeholder="مثال: باقة التسويق الرقمي وإدارة السوشيال ميديا"
+                      placeholder={ar ? 'مثال: باقة التسويق الرقمي وإدارة السوشيال ميديا' : 'e.g. Digital Marketing & Social Media'}
                       value={serviceName}
                       onChange={e => setServiceName(e.target.value)}
                     />
@@ -650,7 +695,7 @@ export default function CompanyAccountsSetupPage({ token }: { token: string }) {
                       disabled={busy || !serviceName.trim()}
                       className="control bg-amber-500! text-white! font-bold text-xs shrink-0"
                     >
-                      + إضافة
+                      {ar ? '+ إضافة' : '+ Add'}
                     </button>
                   </div>
                 </form>
@@ -661,34 +706,34 @@ export default function CompanyAccountsSetupPage({ token }: { token: string }) {
                 <section className="glass p-5 rounded-2xl shadow-sm border border-line text-xs">
                   <h3 className="text-sm font-bold text-ink mb-3 pb-2 border-b border-line flex items-center gap-2">
                     <Briefcase size={16} className="text-amber-500" />
-                    <span>ملخص بيانات الشركة</span>
+                    <span>{ar ? 'ملخص بيانات الشركة' : 'Company Info Summary'}</span>
                   </h3>
                   <div className="grid gap-2">
                     <div className="flex justify-between">
-                      <span className="text-muted">الاسم:</span>
+                      <span className="text-muted">{ar ? 'الاسم:' : 'Name:'}</span>
                       <span className="font-bold text-ink">{company.company_name}</span>
                     </div>
                     {company.industry && (
                       <div className="flex justify-between">
-                        <span className="text-muted">المجال / النشاط:</span>
+                        <span className="text-muted">{ar ? 'المجال / النشاط:' : 'Industry:'}</span>
                         <span className="font-medium text-ink">{company.industry}</span>
                       </div>
                     )}
                     {company.phone && (
                       <div className="flex justify-between">
-                        <span className="text-muted">الهاتف:</span>
+                        <span className="text-muted">{ar ? 'الهاتف:' : 'Phone:'}</span>
                         <span className="font-mono text-ink" dir="ltr">{company.phone}</span>
                       </div>
                     )}
                     {company.city && (
                       <div className="flex justify-between">
-                        <span className="text-muted">المدينة:</span>
+                        <span className="text-muted">{ar ? 'المدينة:' : 'City:'}</span>
                         <span className="text-ink">{company.city}</span>
                       </div>
                     )}
                     {company.address && (
                       <div className="flex justify-between">
-                        <span className="text-muted">العنوان:</span>
+                        <span className="text-muted">{ar ? 'العنوان:' : 'Address:'}</span>
                         <span className="text-ink">{company.address}</span>
                       </div>
                     )}

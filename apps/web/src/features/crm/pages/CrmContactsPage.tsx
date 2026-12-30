@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useCrm } from '../CrmContext';
 import { useCrmLang } from '../useCrmLang';
@@ -52,6 +52,12 @@ export default function CrmContactsPage() {
   const [companies, setCompanies] = useState<CrmCompany[]>([]);
   const [members, setMembers] = useState<WorkspaceMember[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [page, setPage] = useState(0);
+  const pageSize = 100;
+  const [total, setTotal] = useState(0);
+  const [counts, setCounts] = useState({ all: 0, individual: 0, clinic: 0, company: 0 });
+  const requestVersion = useRef(0);
 
   // Filters & Search
   const [searchTerm, setSearchTerm] = useState('');
@@ -74,14 +80,24 @@ export default function CrmContactsPage() {
   }, [searchParams, setSearchParams]);
 
   const loadAllData = useCallback(async () => {
-    if (!activeWorkspace) {
-      return;
-    }
+    if (!activeWorkspace) return;
+    const version = ++requestVersion.current;
     setLoading(true);
+    setLoadError(false);
+    const params = new URLSearchParams({
+      limit: String(pageSize),
+      offset: String(page * pageSize),
+      category: categoryFilter,
+      exclude_converted: statusFilter ? 'false' : 'true',
+    });
+    if (searchTerm.trim()) params.set('q', searchTerm.trim());
+    if (statusFilter) params.set('lead_status', statusFilter);
+    if (activityFilter) params.set('activity_status', activityFilter);
+    if (ownerFilter) params.set('contact_owner_id', ownerFilter);
     try {
       const [contsRes, compsRes, memsRes] = await Promise.all([
-        apiFetch<{ data: CrmContact[]; total: number }>(
-          `/api/crm/workspaces/${activeWorkspace.id}/contacts?limit=250`
+        apiFetch<{ data: CrmContact[]; total: number; counts: typeof counts }>(
+          `/api/crm/workspaces/${activeWorkspace.id}/contacts?${params.toString()}`
         ),
         apiFetch<{ data: CrmCompany[]; total: number }>(
           `/api/crm/workspaces/${activeWorkspace.id}/companies?limit=250`
@@ -90,19 +106,35 @@ export default function CrmContactsPage() {
           `/api/crm/workspaces/${activeWorkspace.id}/members`
         ),
       ]);
-
+      if (requestVersion.current !== version) return;
+      const newTotal = contsRes.total || 0;
+      const lastPage = Math.max(0, Math.ceil(newTotal / pageSize) - 1);
+      if (page > lastPage) { setPage(lastPage); return; }
       setContacts(contsRes.data || []);
+      setTotal(newTotal);
+      setCounts(contsRes.counts);
       setCompanies(compsRes.data || []);
       setMembers(memsRes.data || []);
     } catch (err: any) {
-      console.error('[Load All CRM Clients Error]', err);
+      if (requestVersion.current !== version) return;
+      console.error('[Load CRM Leads Page Error]', err);
+      setLoadError(true);
+      setContacts([]);
+      setTotal(0);
+      setCounts({ all: 0, individual: 0, clinic: 0, company: 0 });
     } finally {
-      setLoading(false);
+      if (requestVersion.current === version) setLoading(false);
     }
-  }, [activeWorkspace, apiFetch]);
+  }, [activeWorkspace, apiFetch, page, pageSize, searchTerm, categoryFilter, statusFilter, activityFilter, ownerFilter]);
 
   useEffect(() => {
-    void loadAllData();
+    setPage(0);
+  }, [activeWorkspace?.id, searchTerm, categoryFilter, statusFilter, activityFilter, ownerFilter]);
+
+  useEffect(() => {
+    setLoading(true);
+    const timer = window.setTimeout(() => void loadAllData(), 250);
+    return () => { window.clearTimeout(timer); requestVersion.current++; };
   }, [loadAllData]);
 
   // Unified Leads Pipeline: ALL contacts/leads (new, in-progress, won, lost) — 1 row per lead, never duplicated with companies
@@ -177,7 +209,7 @@ export default function CrmContactsPage() {
         cleanPhone: clean,
         leadStatus: c.lead_status || 'جديد',
         activityStatus: c.activity_status || 'معاودة الاتصال',
-        meetingStatus: c.meeting_status || 'محجوز',
+        meetingStatus: c.meeting_status || '',
         ownerName: assigned?.full_name || tr('غير محدد', 'Unassigned'),
         leadId: c.lead_id || '',
         dealAmount: amt,
@@ -189,59 +221,9 @@ export default function CrmContactsPage() {
     return list;
   }, [contacts, members, ar]);
 
-  const isConvertedStatus = (status: string) =>
-    status === 'تم الفوز' || status === 'عقد' || status === 'عميل';
-
-  // Counts for Category Pills (active leads in Leads Pipeline, or matching selected status)
-  const counts = useMemo(() => {
-    const baseList = statusFilter
-      ? unifiedClients
-      : unifiedClients.filter((item) => !isConvertedStatus(item.leadStatus));
-    let ind = 0;
-    let cln = 0;
-    let cmp = 0;
-    baseList.forEach((item) => {
-      if (item.category === 'individual') ind++;
-      else if (item.category === 'clinic') cln++;
-      else cmp++;
-    });
-    return { all: baseList.length, individual: ind, clinic: cln, company: cmp };
-  }, [unifiedClients, statusFilter]);
-
-  // Filtered Clients based on Search, Category, Status, Owner
-  const displayedClients = useMemo(() => {
-    return unifiedClients.filter((item) => {
-      // By default in Leads Pipeline, hide converted (عقد / تم الفوز) leads since they moved to Won Deals
-      // (User can still view them by explicitly selecting عقد or تم الفوز in statusFilter)
-      if (!statusFilter && isConvertedStatus(item.leadStatus)) return false;
-
-      // Category filter
-      if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
-
-      // Owner filter
-      if (ownerFilter && item.rawContact?.contact_owner_id !== ownerFilter && item.rawCompany?.company_owner_id !== ownerFilter) {
-        return false;
-      }
-
-      // Search term
-      if (searchTerm) {
-        const q = searchTerm.toLowerCase();
-        const matchesName = item.name.toLowerCase().includes(q);
-        const matchesSubtitle = item.subtitle.toLowerCase().includes(q);
-        const matchesPhone = item.phone.toLowerCase().includes(q);
-        const matchesId = item.leadId.toLowerCase().includes(q);
-        if (!matchesName && !matchesSubtitle && !matchesPhone && !matchesId) return false;
-      }
-
-      // Status filter
-      if (statusFilter && item.leadStatus !== statusFilter) return false;
-
-      // Activity filter
-      if (activityFilter && item.activityStatus !== activityFilter) return false;
-
-      return true;
-    });
-  }, [unifiedClients, categoryFilter, searchTerm, statusFilter, activityFilter, ownerFilter]);
+  // The API already applied all filters before pagination. Never filter just
+  // the loaded page or present its row count as the whole result set.
+  const displayedClients = unifiedClients;
 
   async function handleDeleteContact(contactId: string) {
     if (!window.confirm('هل أنت متأكد من حذف هذا العميل؟')) return;
@@ -470,7 +452,7 @@ export default function CrmContactsPage() {
         {/* Sales badge */}
         {isSales && (
           <span className="rounded-xl border border-blue-500/30 bg-blue-500/10 px-3 py-2 text-xs font-bold text-blue-600 shadow-sm">
-            {tr(`العملاء المخصصون لك فقط (${fmtNum(displayedClients.length)})`, `Assigned to you (${fmtNum(displayedClients.length)})`)}
+            {tr(`العملاء المخصصون لك فقط (${fmtNum(total)})`, `Assigned to you (${fmtNum(total)})`)}
           </span>
         )}
       </div>
@@ -501,6 +483,11 @@ export default function CrmContactsPage() {
                     </div>
                   </td>
                 </tr>
+              ) : loadError ? (
+                <tr><td colSpan={8} className="py-10 text-center text-rose-600">
+                  {tr('تعذر تحميل العملاء. أعد المحاولة.', 'Could not load contacts. Please retry.')}
+                  <button className="mx-2 underline" onClick={() => void loadAllData()}>{tr('إعادة المحاولة', 'Retry')}</button>
+                </td></tr>
               ) : displayedClients.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="py-16 text-center text-muted">
@@ -710,19 +697,29 @@ export default function CrmContactsPage() {
           </table>
         </div>
 
-        <div className="border-t border-line px-4 py-3 text-xs text-muted flex items-center justify-between">
+        <div className="border-t border-line px-4 py-3 text-xs text-muted flex flex-wrap gap-3 items-center justify-between">
           <span>
             {tr(
-              `إجمالي الليدز والعملاء المسجلين: ${fmtNum(counts.all)}`,
-              `Total Leads in Pipeline: ${fmtNum(counts.all)}`
+              `إجمالي النتائج: ${fmtNum(total)}`,
+              `Total matching leads: ${fmtNum(total)}`
             )}
           </span>
-          <span>
-            {tr(
-              `عرض ${fmtNum(displayedClients.length)} من ${fmtNum(counts.all)}`,
-              `Showing ${fmtNum(displayedClients.length)} of ${fmtNum(counts.all)}`
-            )}
-          </span>
+          <div className="flex items-center gap-3">
+            <button disabled={loading || page === 0} onClick={() => setPage((p) => Math.max(0, p - 1))}
+              className="rounded-lg border border-line px-3 py-1.5 disabled:opacity-40">
+              {tr('السابق', 'Previous')}
+            </button>
+            <span>
+              {tr(
+                `عرض ${fmtNum(total ? page * pageSize + 1 : 0)}–${fmtNum(Math.min((page + 1) * pageSize, total))} من ${fmtNum(total)}`,
+                `Showing ${fmtNum(total ? page * pageSize + 1 : 0)}–${fmtNum(Math.min((page + 1) * pageSize, total))} of ${fmtNum(total)}`
+              )}
+            </span>
+            <button disabled={loading || (page + 1) * pageSize >= total} onClick={() => setPage((p) => p + 1)}
+              className="rounded-lg border border-line px-3 py-1.5 disabled:opacity-40">
+              {tr('التالي', 'Next')}
+            </button>
+          </div>
         </div>
       </div>
 

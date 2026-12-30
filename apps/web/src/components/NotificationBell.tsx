@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Bell, UserPlus, Award, CheckCheck, ExternalLink } from 'lucide-react';
 import { useCrm } from '../features/crm/CrmContext';
+import { useCrmLang } from '../features/crm/useCrmLang';
 
 interface NotificationItem {
   id: string;
@@ -19,6 +20,7 @@ interface NotificationItem {
 
 export default function NotificationBell() {
   const { activeWorkspace, apiFetch } = useCrm();
+  const { dir } = useCrmLang();
   const navigate = useNavigate();
 
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
@@ -131,7 +133,7 @@ export default function NotificationBell() {
   const readIds = getReadIds();
 
   return (
-    <div className="relative" ref={dropdownRef} dir="rtl">
+    <div className="relative" ref={dropdownRef} dir={dir}>
       {/* Bell Trigger Button */}
       <button
         type="button"

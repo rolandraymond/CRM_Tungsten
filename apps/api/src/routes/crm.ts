@@ -1,11 +1,17 @@
 import { Router, type Request, type Response } from 'express';
+import bcrypt from 'bcryptjs';
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
 import { requireAuth } from '../middleware/require-auth.js';
 import { createUserDatabaseClient, getDatabaseAdmin } from '../lib/database.js';
+import { runAsService } from '../lib/postgres.js';
 import { ensureClinicSynced } from '../lib/clinic-sync.js';
 import { ensureCompanyForConvertedClient } from '../lib/company-sync.js';
+import { emitChatWebhook } from '../lib/chat-webhook.js';
 
 export const crmRouter = Router();
 
+// Schema changes are applied by the native migration administrator before deployment.
 crmRouter.use(requireAuth);
 
 function getClient(res: Response) {
@@ -315,7 +321,7 @@ crmRouter.patch('/workspaces/:workspaceId/members/:memberUserId', async (req: Re
   try {
     const { client, userId } = getClient(res);
     const { workspaceId, memberUserId } = req.params;
-    const { role, manager_id, is_active } = req.body;
+    const { role, manager_id, is_active, password } = req.body;
 
     // Permissions check: Only Owner, Moderator, or Platform Admin can edit accounts
     const { data: statusData } = await client.rpc('crm_internal_user_status');
@@ -336,6 +342,17 @@ crmRouter.patch('/workspaces/:workspaceId/members/:memberUserId', async (req: Re
       });
     }
 
+    // A password reset affects every workspace and clinic that uses this
+    // identity. For this release, only platform administrators may reset it.
+    if (typeof password === 'string' && password.length > 0) {
+      if (statusData?.is_admin !== true) {
+        return res.status(403).json({ error: 'PLATFORM_ADMIN_REQUIRED_FOR_PASSWORD_RESET' });
+      }
+      if (password.length < 12 || Buffer.byteLength(password) > 72) {
+        return res.status(400).json({ error: 'Password must be at least 12 characters and at most 72 bytes' });
+      }
+    }
+
     const updates: Record<string, any> = {};
     if (role) updates.role = role;
     if (manager_id !== undefined) updates.manager_id = manager_id;
@@ -351,6 +368,16 @@ crmRouter.patch('/workspaces/:workspaceId/members/:memberUserId', async (req: Re
 
     if (error) {
       return res.status(400).json({ error: error.message });
+    }
+
+    if (typeof password === 'string' && password.length > 0) {
+      const hashed = await bcrypt.hash(password, 12);
+      await runAsService((pgClient) =>
+        pgClient.query(
+          'UPDATE auth.users SET encrypted_password = $1, updated_at = now() WHERE id = $2 AND deleted_at IS NULL',
+          [hashed, memberUserId]
+        )
+      );
     }
 
     return res.json({ data });
@@ -404,87 +431,94 @@ crmRouter.delete('/workspaces/:workspaceId/members/:memberUserId', async (req: R
 // 2. CONTACTS / LEADS
 // ============================================================================
 
+// Classify contacts with the same rules previously used by the web pipeline.
+const contactPageQuery = z.object({
+  q: z.string().trim().max(300).optional(),
+  lead_status: z.string().max(100).optional(),
+  contact_owner_id: z.string().uuid().optional(),
+  source_platform: z.string().max(150).optional(),
+  activity_status: z.string().max(100).optional(),
+  category: z.enum(['all', 'individual', 'clinic', 'company']).default('all'),
+  exclude_converted: z.enum(['true', 'false']).optional(),
+  limit: z.coerce.number().int().min(1).max(1000).default(50),
+  offset: z.coerce.number().int().min(0).max(2147483647).default(0),
+});
+
 crmRouter.get('/workspaces/:workspaceId/contacts', async (req: Request, res: Response) => {
   try {
     const { client, userId } = getClient(res);
     const { workspaceId } = req.params;
-    const { q, lead_status, contact_owner_id, source_platform, limit = 50, offset = 0 } = req.query;
-
-    const adminClient = getDatabaseAdmin();
-    const { data: memberRecord } = await adminClient
-      .from('crm_workspace_members')
-      .select('role')
-      .eq('workspace_id', workspaceId)
-      .eq('user_id', userId)
-      .maybeSingle();
-
-    let query = client
-      .from('crm_contacts')
-      .select('*', { count: 'exact' })
-      .eq('workspace_id', workspaceId);
-
-    if (q && typeof q === 'string') {
-      const cleanQ = q.trim();
-      query = query.or(`full_name.ilike.%${cleanQ}%,phone_number.ilike.%${cleanQ}%,email.ilike.%${cleanQ}%,business_name.ilike.%${cleanQ}%`);
+    const parsed = contactPageQuery.safeParse(req.query);
+    if (!parsed.success || !z.string().uuid().safeParse(workspaceId).success) {
+      return res.status(400).json({ error: 'INVALID_CONTACT_FILTERS' });
     }
-
-    if (lead_status && typeof lead_status === 'string') {
-      query = query.eq('lead_status', lead_status);
-    }
-
-    // Sales role can ONLY see their own assigned contacts/leads
-    if (memberRecord?.role === 'sales') {
-      query = query.eq('contact_owner_id', userId);
-    } else if (contact_owner_id && typeof contact_owner_id === 'string') {
-      query = query.eq('contact_owner_id', contact_owner_id);
-    }
-
-    if (source_platform && typeof source_platform === 'string') {
-      query = query.eq('source_platform', source_platform);
-    }
-
-    const { data, count, error } = await query
-      .order('created_at', { ascending: false })
-      .range(Number(offset), Number(offset) + Number(limit) - 1);
-
-    if (error) {
-      return res.status(400).json({ error: error.message });
-    }
-
-    // Attach latest linked deal/package summary (amount, stage, name) to each contact
-    const contactIds = (data || []).map((c: any) => c.id);
-    const dealMap = new Map<string, any>();
-
-    if (contactIds.length > 0) {
-      const { data: dealLinks } = await adminClient
-        .from('crm_deal_contacts')
-        .select('contact_id, crm_deals (id, deal_name, deal_stage, deal_amount, currency, description, updated_at)')
-        .in('contact_id', contactIds);
-
-      for (const link of dealLinks || []) {
-        const d: any = (link as any).crm_deals;
-        if (!d) continue;
-        const existing = dealMap.get(link.contact_id);
-        if (!existing || new Date(d.updated_at || 0).getTime() > new Date(existing.updated_at || 0).getTime()) {
-          dealMap.set(link.contact_id, d);
-        }
-      }
-    }
-
-    const enriched = (data || []).map((c: any) => {
-      const linkedDeal = dealMap.get(c.id);
-      return {
-        ...c,
-        deal_id: linkedDeal?.id || null,
-        deal_name: linkedDeal?.deal_name || null,
-        deal_stage: linkedDeal?.deal_stage || null,
-        deal_amount: linkedDeal && linkedDeal.deal_amount !== null && linkedDeal.deal_amount !== undefined
-          ? Number(linkedDeal.deal_amount)
-          : null,
-      };
+    const filters = parsed.data;
+    // All reads, including the linked deal, use the authenticated PostgreSQL
+    // role. Do not use the service role for contact/Deal list enrichment.
+    const result = await client.execute((db) => db.query(`
+      WITH scoped AS MATERIALIZED (
+        SELECT c.*, CASE
+          WHEN (NULLIF(c.medical_specialty, '') IS NOT NULL
+                   AND NOT (c.medical_specialty LIKE ANY(ARRAY['%علامة شخصية%', '%شركة%', '%تجارة%'])))
+               OR c.business_name LIKE ANY(ARRAY['%عياد%', '%دكتور%', '%طبي%', '%مركز طبي%'])
+               OR c.job_title LIKE ANY(ARRAY['%طبيب%', '%دكتور%'])
+            THEN 'clinic'
+          WHEN c.company_id IS NOT NULL
+               OR c.business_name LIKE ANY(ARRAY['%شرك%', '%متجر%', '%مؤسس%', '%عقار%', '%مطعم%', '%تجارة%', '%منشأة%'])
+               OR c.job_title LIKE ANY(ARRAY['%شرك%', '%تجارة%', '%منشأة%', '%مسؤول%'])
+            THEN 'company'
+          ELSE 'individual' END AS crm_category
+        FROM public.crm_contacts c
+        WHERE c.workspace_id = $1::uuid
+          AND ($2::text = '' OR strpos(lower(concat_ws(' ', c.full_name, c.phone_number,
+            c.whatsapp_number, c.business_phone, c.company_phone, c.email, c.business_name,
+            c.job_title, c.medical_specialty, c.lead_id)), lower($2::text)) > 0)
+          AND ($3::text = '' OR c.lead_status = $3)
+          AND (NOT $4::boolean OR c.lead_status NOT IN ('عقد', 'تم الفوز', 'عميل'))
+          AND ($5::uuid IS NULL OR c.contact_owner_id = $5)
+          AND ($6::text = '' OR c.source_platform = $6)
+          AND ($7::text = '' OR c.activity_status = $7)
+          AND (NOT EXISTS (
+            SELECT 1 FROM public.crm_workspace_members m
+            WHERE m.workspace_id = c.workspace_id AND m.user_id = $8::uuid
+              AND m.is_active AND m.role = 'sales'
+          ) OR c.contact_owner_id = $8::uuid)
+      ), totals AS (
+        SELECT count(*)::int AS all_count,
+          count(*) FILTER (WHERE crm_category = 'individual')::int AS individual_count,
+          count(*) FILTER (WHERE crm_category = 'clinic')::int AS clinic_count,
+          count(*) FILTER (WHERE crm_category = 'company')::int AS company_count,
+          count(*) FILTER (WHERE $9::text = 'all' OR crm_category = $9)::int AS total
+        FROM scoped
+      ), page AS (
+        SELECT * FROM scoped WHERE $9::text = 'all' OR crm_category = $9
+        ORDER BY created_at DESC, id DESC LIMIT $10 OFFSET $11
+      ), enriched AS (
+        SELECT p.*, d.id AS deal_id, d.deal_name, d.deal_stage, d.deal_amount
+        FROM page p
+        LEFT JOIN LATERAL (
+          SELECT d.id, d.deal_name, d.deal_stage, d.deal_amount
+          FROM public.crm_deal_contacts l
+          JOIN public.crm_deals d ON d.workspace_id = l.workspace_id AND d.id = l.deal_id
+          WHERE l.workspace_id = p.workspace_id AND l.contact_id = p.id
+          ORDER BY d.updated_at DESC, d.id DESC LIMIT 1
+        ) d ON true
+      )
+      SELECT totals.*, COALESCE((
+        SELECT jsonb_agg(to_jsonb(e) ORDER BY e.created_at DESC, e.id DESC)
+        FROM enriched e
+      ), '[]'::jsonb) AS data
+      FROM totals
+    `, [workspaceId, filters.q || '', filters.lead_status || '',
+        filters.exclude_converted === 'true' && !filters.lead_status,
+        filters.contact_owner_id || null, filters.source_platform || '',
+        filters.activity_status || '', userId, filters.category, filters.limit, filters.offset]));
+    const row = result.rows[0];
+    return res.json({
+      data: row.data,
+      total: row.total,
+      counts: { all: row.all_count, individual: row.individual_count, clinic: row.clinic_count, company: row.company_count },
     });
-
-    return res.json({ data: enriched, total: count });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
@@ -501,58 +535,51 @@ crmRouter.post('/workspaces/:workspaceId/contacts', async (req: Request<{ worksp
     if (!rawName) {
       return res.status(400).json({ error: 'يرجى إدخال اسم العميل / الليد بالكامل' });
     }
-    const cleanDigits = rawPhone.replace(/\D/g, '');
+    const normalizedPhones = [...new Set([rawPhone, body.whatsapp_number]
+      .filter(value => typeof value === 'string')
+      .map(value => value.replace(/\D/g, ''))
+      .filter(value => value.length >= 7 && !/^0+$/.test(value)))];
     const rawEmail = (body.email || '').trim().toLowerCase();
-
-    // 1. Duplicate Prevention: Check if contact already exists by phone or whatsapp
-    if (cleanDigits.length >= 7) {
-      const lastDigits = cleanDigits.slice(-8);
-      const { data: existingByPhone } = await client
-        .from('crm_contacts')
-        .select('id, full_name, phone_number, lead_id')
-        .eq('workspace_id', workspaceId)
-        .or(`phone_number.ilike.%${lastDigits}%,whatsapp_number.ilike.%${lastDigits}%`)
-        .limit(1)
-        .maybeSingle();
-
-      if (existingByPhone) {
-        return res.status(409).json({
-          error: 'DUPLICATE_CLIENT',
-          message: `هذا العميل مسجل مسبقاً بنفس رقم الهاتف (${existingByPhone.full_name} - ${existingByPhone.lead_id || ''})`,
-          existingContact: existingByPhone,
-        });
-      }
+    const hasContactChannel = [rawPhone, body.whatsapp_number, body.business_phone, body.company_phone, rawEmail]
+      .some(value => typeof value === 'string' && value.trim() !== '');
+    if (!hasContactChannel) {
+      return res.status(400).json({ error: 'PHONE_OR_EMAIL_REQUIRED' });
     }
 
-    // Check duplicate email if provided
-    if (rawEmail && rawEmail.includes('@') && !rawEmail.includes('placeholder')) {
-      const { data: existingByEmail } = await client
-        .from('crm_contacts')
-        .select('id, full_name, email, lead_id')
-        .eq('workspace_id', workspaceId)
-        .eq('email', rawEmail)
-        .limit(1)
-        .maybeSingle();
-
-      if (existingByEmail) {
+    // Compare complete normalized numbers. Do not match just the last 8 digits
+    // (different countries/numbers can share a suffix). RLS still scopes this
+    // manual-create check; batch imports need a separate idempotency strategy.
+    if (normalizedPhones.length || (rawEmail.includes('@') && !rawEmail.includes('placeholder'))) {
+      const match = await client.execute((db) => db.query(`
+        SELECT id, full_name, phone_number, email, lead_id
+        FROM public.crm_contacts
+        WHERE workspace_id = $1::uuid AND (
+          (regexp_replace(coalesce(phone_number, ''), '[^0-9]', '', 'g') = ANY($2::text[])
+            OR regexp_replace(coalesce(whatsapp_number, ''), '[^0-9]', '', 'g') = ANY($2::text[]))
+          OR ($3::text <> '' AND lower(btrim(email)) = $3)
+        )
+        ORDER BY created_at, id LIMIT 1
+      `, [workspaceId, normalizedPhones,
+        rawEmail.includes('@') && !rawEmail.includes('placeholder') ? rawEmail : '']));
+      if (match.rows[0]) {
         return res.status(409).json({
           error: 'DUPLICATE_CLIENT',
-          message: `هذا العميل مسجل مسبقاً بنفس البريد الإلكتروني (${existingByEmail.full_name} - ${existingByEmail.lead_id || ''})`,
-          existingContact: existingByEmail,
+          message: 'هذا العميل مسجل مسبقاً بنفس رقم الهاتف أو البريد الإلكتروني',
+          existingContact: match.rows[0],
         });
       }
     }
 
     const contactData = {
       workspace_id: workspaceId,
-      lead_id: body.lead_id || `SL-${Math.floor(1000 + Math.random() * 9000)}`,
+      lead_id: body.lead_id || `SL-${randomUUID()}`,
       full_name: body.full_name,
       job_title: body.job_title || null,
-      phone_number: body.phone_number || '0000000000',
+      phone_number: rawPhone || null,
       whatsapp_number: body.whatsapp_number || null,
       business_phone: body.business_phone || null,
       company_phone: body.company_phone || null,
-      email: body.email || null,
+      email: rawEmail || null,
       social_profile_link: body.social_profile_link || '-',
       business_name: body.business_name || null,
       medical_specialty: body.medical_specialty || null,
@@ -564,13 +591,13 @@ crmRouter.post('/workspaces/:workspaceId/contacts', async (req: Request<{ worksp
       business_instagram: body.business_instagram || null,
       business_facebook: body.business_facebook || null,
       branch_count: body.branch_count ? Number(body.branch_count) : 1,
-      source_platform: body.source_platform || 'Meta Ads',
+      source_platform: body.source_platform || 'Direct Traffic',
       ad_id: body.ad_id || '-',
       lead_status: body.lead_status || 'جديد',
       meeting_date: body.meeting_date || null,
       follow_up_date: body.follow_up_date || null,
       activity_status: body.activity_status || 'معاودة الاتصال',
-      meeting_status: body.meeting_status || 'محجوز',
+      meeting_status: body.meeting_status || (body.meeting_date ? 'محجوز' : null),
       contact_owner_id: body.contact_owner_id || userId,
       company_id: body.company_id || null,
     };
@@ -631,6 +658,20 @@ crmRouter.post('/workspaces/:workspaceId/contacts', async (req: Request<{ worksp
         });
       }
     }
+
+    emitChatWebhook({
+      eventType: 'contact.created',
+      sourceId: `crm_contact_${data.id}`,
+      title: `جهة اتصال: ${data.full_name || data.email || data.phone || data.id}`,
+      content: [
+        `الاسم: ${data.full_name || '-'}`,
+        data.clinic_or_company_name ? `العيادة/الشركة: ${data.clinic_or_company_name}` : null,
+        data.specialty ? `التخصص: ${data.specialty}` : null,
+        data.lead_status ? `الحالة: ${data.lead_status}` : null,
+        data.notes ? `ملاحظات: ${data.notes}` : null,
+      ].filter(Boolean).join('\n'),
+      metadata: { table: 'crm_contacts', workspaceId, contactId: data.id, createdBy: userId },
+    });
 
     return res.status(201).json({ data });
   } catch (err: any) {
@@ -720,10 +761,11 @@ crmRouter.get('/workspaces/:workspaceId/contacts/:id', async (req: Request, res:
       (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
     );
 
-    // Associated company
+    // Associated company (use adminClient so Sales/Manager see Owner-created companies linked to their contact)
+    const adminClient = getDatabaseAdmin();
     let company: any = null;
     if (contact.company_id) {
-      const { data: comp } = await client
+      const { data: comp } = await adminClient
         .from('crm_companies')
         .select('*')
         .eq('workspace_id', workspaceId)
@@ -733,7 +775,6 @@ crmRouter.get('/workspaces/:workspaceId/contacts/:id', async (req: Request, res:
     }
 
     // Enrich user names & emails
-    const adminClient = getDatabaseAdmin();
     const uids = new Set<string>();
     if (contact.created_by) uids.add(contact.created_by);
     if (contact.contact_owner_id) uids.add(contact.contact_owner_id);
@@ -961,6 +1002,20 @@ crmRouter.patch('/workspaces/:workspaceId/contacts/:id', async (req: Request<{ w
       }
     }
 
+    emitChatWebhook({
+      eventType: 'contact.updated',
+      sourceId: `crm_contact_${data.id}`,
+      title: `جهة اتصال: ${data.full_name || data.email || data.phone || data.id}`,
+      content: [
+        `الاسم: ${data.full_name || '-'}`,
+        data.clinic_or_company_name ? `العيادة/الشركة: ${data.clinic_or_company_name}` : null,
+        data.specialty ? `التخصص: ${data.specialty}` : null,
+        data.lead_status ? `الحالة: ${data.lead_status}` : null,
+        data.notes ? `ملاحظات: ${data.notes}` : null,
+      ].filter(Boolean).join('\n'),
+      metadata: { table: 'crm_contacts', workspaceId, contactId: data.id, updatedBy: userId },
+    });
+
     return res.json({ data });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
@@ -1178,11 +1233,27 @@ crmRouter.delete('/workspaces/:workspaceId/contacts/:id', async (req: Request, r
 
 crmRouter.get('/workspaces/:workspaceId/companies', async (req: Request, res: Response) => {
   try {
-    const { client } = getClient(res);
+    const { client, userId } = getClient(res);
     const { workspaceId } = req.params;
-    const { q, company_owner_id, limit = 50, offset = 0 } = req.query;
+    const { q, company_owner_id, limit = 200, offset = 0 } = req.query;
 
-    let query = client
+    const { data: statusData } = await client.rpc('crm_internal_user_status');
+    const isPlatformAdmin = Boolean(statusData?.is_owner || statusData?.is_admin);
+    if (!isPlatformAdmin) {
+      const { data: mem } = await client
+        .from('crm_workspace_members')
+        .select('id')
+        .eq('workspace_id', workspaceId)
+        .eq('user_id', userId)
+        .eq('is_active', true)
+        .maybeSingle();
+      if (!mem) {
+        return res.status(403).json({ error: 'غير مصرح لك بعرض منشآت مساحة العمل هذه.' });
+      }
+    }
+
+    const adminClient = getDatabaseAdmin();
+    let query = adminClient
       .from('crm_companies')
       .select('*', { count: 'exact' })
       .eq('workspace_id', workspaceId);
@@ -1214,6 +1285,21 @@ crmRouter.post('/workspaces/:workspaceId/companies', async (req: Request, res: R
     const { client, userId } = getClient(res);
     const { workspaceId } = req.params;
     const body = req.body;
+
+    const { data: statusData } = await client.rpc('crm_internal_user_status');
+    const isPlatformOwner = Boolean(statusData?.is_owner || statusData?.is_admin);
+    const { data: callerMember } = await client
+      .from('crm_workspace_members')
+      .select('role')
+      .eq('workspace_id', workspaceId)
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    if (!isPlatformOwner && callerMember?.role !== 'owner') {
+      return res.status(403).json({
+        error: 'عذراً، إنشاء الشركات والعيادات مقتصر على المالك (Owner) فقط.',
+      });
+    }
 
     const companyData = {
       workspace_id: workspaceId,
@@ -1262,14 +1348,16 @@ crmRouter.post('/workspaces/:workspaceId/companies', async (req: Request, res: R
       if (!existingContact) {
         await admin.from('crm_contacts').insert({
           workspace_id: workspaceId,
-          lead_id: `BRD-${Math.floor(1000 + Math.random() * 9000)}`,
+          lead_id: `BRD-${randomUUID()}`,
           full_name: data.company_name,
           business_name: data.company_name,
           job_title: 'براند شخصي',
-          phone_number: data.phone || '0000000000',
+          phone_number: data.phone || null,
           company_id: data.id,
           contact_owner_id: data.company_owner_id || userId,
           source_platform: 'Direct CRM',
+          social_profile_link: '-',
+          ad_id: '-',
           lead_status: 'جديد',
         });
       }
@@ -1909,6 +1997,25 @@ crmRouter.post('/workspaces/:workspaceId/activities', async (req: Request, res: 
       return res.status(400).json({ error: error.message });
     }
 
+    emitChatWebhook({
+      eventType: 'activity.created',
+      sourceId: `crm_activity_${data.id}`,
+      title: `نشاط (${data.activity_type}): ${data.title}`,
+      content: [
+        `النوع: ${data.activity_type} | العنوان: ${data.title}`,
+        `الحالة: ${data.completion_status}`,
+        data.details ? `التفاصيل: ${data.details}` : null,
+      ].filter(Boolean).join('\n'),
+      metadata: {
+        table: 'crm_activities',
+        workspaceId,
+        activityId: data.id,
+        contactId: data.contact_id,
+        companyId: data.company_id,
+        dealId: data.deal_id,
+      },
+    });
+
     return res.status(201).json({ data });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
@@ -2009,17 +2116,12 @@ crmRouter.get('/workspaces/:workspaceId/dashboard', async (req: Request, res: Re
     const { client } = getClient(res);
     const { workspaceId } = req.params;
 
-    // 1. Fetch deals
-    const { data: deals, error: dealsErr } = await client
-      .from('crm_deals')
-      .select('id, deal_stage, deal_amount, created_at, closing_date')
-      .eq('workspace_id', workspaceId);
-
-    if (dealsErr) {
-      return res.status(400).json({ error: dealsErr.message });
-    }
-
-    const totalDeals = deals?.length || 0;
+    // Aggregate in PostgreSQL with RLS, never from the adapter's 1,000-row page.
+    const { rows: deals } = await client.execute((db) => db.query(`
+      SELECT deal_stage, count(*)::int AS deal_count, coalesce(sum(deal_amount), 0) AS total_amount
+      FROM public.crm_deals WHERE workspace_id = $1::uuid GROUP BY deal_stage
+    `, [workspaceId]));
+    const totalDeals = deals.reduce((sum, d) => sum + Number(d.deal_count), 0);
     let pipelineValue = 0;
     let wonDeals = 0;
     let wonValue = 0;
@@ -2036,37 +2138,35 @@ crmRouter.get('/workspaces/:workspaceId/dashboard', async (req: Request, res: Re
       'فقدان العميل': { count: 0, total: 0 },
     };
 
-    for (const d of deals || []) {
-      const amt = Number(d.deal_amount) || 0;
+    for (const d of deals) {
+      const amt = Number(d.total_amount) || 0;
+      const count = Number(d.deal_count);
       pipelineValue += amt;
-
       if (stageMap[d.deal_stage]) {
-        stageMap[d.deal_stage].count++;
+        stageMap[d.deal_stage].count += count;
         stageMap[d.deal_stage].total += amt;
       }
-
       if (d.deal_stage === 'عميل') {
-        wonDeals++;
+        wonDeals += count;
         wonValue += amt;
       } else if (d.deal_stage === 'خسارة مغلقة' || d.deal_stage === 'فقدان العميل') {
-        lostDeals++;
+        lostDeals += count;
       }
     }
 
     const closedDeals = wonDeals + lostDeals;
     const winRate = closedDeals > 0 ? Math.round((wonDeals / closedDeals) * 100) : 0;
 
-    // 2. Fetch contacts counts by status
-    const { data: contacts } = await client
-      .from('crm_contacts')
-      .select('id, lead_status, source_platform, follow_up_date, meeting_date')
-      .eq('workspace_id', workspaceId);
-
-    const totalContacts = contacts?.length || 0;
+    // 2. Count every visible contact by status.
+    const { rows: contacts } = await client.execute((db) => db.query(`
+      SELECT lead_status, count(*)::int AS contact_count
+      FROM public.crm_contacts WHERE workspace_id = $1::uuid GROUP BY lead_status
+    `, [workspaceId]));
+    const totalContacts = contacts.reduce((sum, c) => sum + Number(c.contact_count), 0);
     const contactsByStatus: Record<string, number> = {};
-    for (const c of contacts || []) {
+    for (const c of contacts) {
       const st = c.lead_status || 'غير محدد';
-      contactsByStatus[st] = (contactsByStatus[st] || 0) + 1;
+      contactsByStatus[st] = Number(c.contact_count);
     }
 
     // 3. Upcoming meetings
@@ -2144,29 +2244,23 @@ crmRouter.get('/workspaces/:workspaceId/analytics', async (req: Request, res: Re
     const { client } = getClient(res);
     const { workspaceId } = req.params;
 
-    // Contacts by platform
-    const { data: contacts } = await client
-      .from('crm_contacts')
-      .select('id, source_platform, lead_status, created_at')
-      .eq('workspace_id', workspaceId);
+    // Full-workspace aggregates; SQL runs with the authenticated role.
+    const { rows: contacts } = await client.execute((db) => db.query(`
+      SELECT coalesce(nullif(source_platform, ''), 'مباشر / غير محدد') AS source_platform,
+        count(*)::int AS total,
+        count(*) FILTER (WHERE lead_status IN ('عقد', 'تم الفوز', 'عميل'))::int AS converted
+      FROM public.crm_contacts WHERE workspace_id = $1::uuid GROUP BY 1
+    `, [workspaceId]));
+    const platformBreakdown: Record<string, { total: number; converted: number }> = Object.fromEntries(
+      contacts.map(c => [c.source_platform, { total: Number(c.total), converted: Number(c.converted) }])
+    );
 
-    const platformBreakdown: Record<string, { total: number; converted: number }> = {};
-    for (const c of contacts || []) {
-      const src = c.source_platform || 'مباشر / غير محدد';
-      if (!platformBreakdown[src]) {
-        platformBreakdown[src] = { total: 0, converted: 0 };
-      }
-      platformBreakdown[src].total++;
-      if (c.lead_status === 'عميل' || c.lead_status === 'مؤهل') {
-        platformBreakdown[src].converted++;
-      }
-    }
-
-    // Deals by owner
-    const { data: deals } = await client
-      .from('crm_deals')
-      .select('id, deal_owner_id, deal_stage, deal_amount')
-      .eq('workspace_id', workspaceId);
+    const { rows: deals } = await client.execute((db) => db.query(`
+      SELECT deal_owner_id, count(*)::int AS deal_count, coalesce(sum(deal_amount), 0) AS total_value,
+        count(*) FILTER (WHERE deal_stage = 'عميل')::int AS won_count,
+        coalesce(sum(deal_amount) FILTER (WHERE deal_stage = 'عميل'), 0) AS won_value
+      FROM public.crm_deals WHERE workspace_id = $1::uuid GROUP BY deal_owner_id
+    `, [workspaceId]));
 
     const adminClient = getDatabaseAdmin();
     const { data: usersData } = await adminClient.auth.admin.listUsers();
@@ -2176,24 +2270,15 @@ crmRouter.get('/workspaces/:workspaceId/analytics', async (req: Request, res: Re
     }
 
     const repPerformance: Record<string, { name: string; dealsCount: number; totalValue: number; wonCount: number; wonValue: number }> = {};
-    for (const d of deals || []) {
+    for (const d of deals) {
       const ownerId = d.deal_owner_id || 'unassigned';
-      if (!repPerformance[ownerId]) {
-        repPerformance[ownerId] = {
-          name: userNameMap[ownerId] || 'غير معين',
-          dealsCount: 0,
-          totalValue: 0,
-          wonCount: 0,
-          wonValue: 0,
-        };
-      }
-      const amt = Number(d.deal_amount) || 0;
-      repPerformance[ownerId].dealsCount++;
-      repPerformance[ownerId].totalValue += amt;
-      if (d.deal_stage === 'عميل') {
-        repPerformance[ownerId].wonCount++;
-        repPerformance[ownerId].wonValue += amt;
-      }
+      repPerformance[ownerId] = {
+        name: userNameMap[ownerId] || 'غير معين',
+        dealsCount: Number(d.deal_count),
+        totalValue: Number(d.total_value),
+        wonCount: Number(d.won_count),
+        wonValue: Number(d.won_value),
+      };
     }
 
     return res.json({

@@ -7,6 +7,7 @@ import {
   Trash2,
   Edit2,
   X,
+  KeyRound,
 } from 'lucide-react';
 
 export default function CrmTeamPage() {
@@ -340,6 +341,7 @@ function AddMemberModal({
                 <>
                   <option value="sales">مسؤول مبيعات (Sales Rep)</option>
                   <option value="manager">مدير مبيعات (Manager)</option>
+                  <option value="owner">Owner</option>
                 </>
               ) : (
                 <>
@@ -405,11 +407,14 @@ function EditMemberModal({
   isInternal: boolean;
   managers: WorkspaceMember[];
 }) {
-  const { activeWorkspace, apiFetch } = useCrm();
+  const { activeWorkspace, apiFetch, userRole, isPlatformAdmin } = useCrm();
+  const canEditPassword = isPlatformAdmin || userRole === 'owner' || userRole === 'company_owner';
 
   const [role, setRole] = useState(member.role);
   const [managerId, setManagerId] = useState(member.manager_id || '');
   const [isActive, setIsActive] = useState(member.is_active);
+  const [showPasswordEdit, setShowPasswordEdit] = useState(false);
+  const [newPassword, setNewPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   async function handleSubmit(e: React.FormEvent) {
@@ -417,13 +422,17 @@ function EditMemberModal({
     if (!activeWorkspace) return;
     setSubmitting(true);
     try {
+      const payload: Record<string, any> = {
+        role,
+        manager_id: role === 'sales' ? managerId || null : null,
+        is_active: isActive,
+      };
+      if (canEditPassword && showPasswordEdit && newPassword.trim()) {
+        payload.password = newPassword;
+      }
       await apiFetch(`/api/crm/workspaces/${activeWorkspace.id}/members/${member.user_id}`, {
         method: 'PATCH',
-        body: JSON.stringify({
-          role,
-          manager_id: role === 'sales' ? managerId || null : null,
-          is_active: isActive,
-        }),
+        body: JSON.stringify(payload),
       });
       onSuccess();
     } catch (err: any) {
@@ -451,7 +460,7 @@ function EditMemberModal({
                 <>
                   <option value="sales">مسؤول مبيعات (Sales Rep)</option>
                   <option value="manager">مدير مبيعات (Manager)</option>
-                  <option value="owner">Tungsten Owner</option>
+                  <option value="owner">Owner</option>
                 </>
               ) : (
                 <>
@@ -492,6 +501,48 @@ function EditMemberModal({
               <span className="font-medium text-ink">الحساب نشط في مساحة العمل</span>
             </label>
           </div>
+
+          {canEditPassword && (
+            <div className="pt-1">
+              {!showPasswordEdit ? (
+                <button
+                  type="button"
+                  onClick={() => setShowPasswordEdit(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs font-bold text-amber-700 hover:bg-amber-500/20 transition"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  <span>تعديل كلمة المرور</span>
+                </button>
+              ) : (
+                <div className="rounded-xl border border-line bg-surface/60 p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="font-bold text-ink">كلمة المرور الجديدة</label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowPasswordEdit(false);
+                        setNewPassword('');
+                      }}
+                      className="text-[11px] font-semibold text-muted hover:text-ink"
+                    >
+                      إلغاء تغيير كلمة المرور
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    minLength={6}
+                    required
+                    dir="ltr"
+                    autoComplete="new-password"
+                    placeholder="أدخل كلمة المرور الجديدة (6 أحرف على الأقل)"
+                    className="w-full rounded-xl border border-line bg-surface p-2.5 text-ink font-mono"
+                  />
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="flex justify-end gap-2 pt-4 border-t border-line">
             <button

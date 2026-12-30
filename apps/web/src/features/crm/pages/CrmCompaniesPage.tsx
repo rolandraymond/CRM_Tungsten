@@ -23,6 +23,7 @@ import {
   UserPlus,
   UserCheck,
   Sparkles,
+  Unlink,
 } from 'lucide-react';
 
 export default function CrmCompaniesPage() {
@@ -188,6 +189,24 @@ export default function CrmCompaniesPage() {
       void loadCompanies();
     } catch (err: any) {
       alert(`فشل نقل الملكية: ${err.message}`);
+    }
+  }
+
+  async function handleUnlinkContact(contactId: string, contactName: string) {
+    if (!activeWorkspace || !detailCompany) return;
+    if (!window.confirm(tr(`هل أنت متأكد من إزالة ارتباط "${contactName}" بهذه المنشأة؟`, `Unlink "${contactName}" from this organization?`))) return;
+    try {
+      await apiFetch(`/api/crm/workspaces/${activeWorkspace.id}/contacts/${contactId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          company_id: null,
+          business_name: null,
+        }),
+      });
+      await openDetail(detailCompany.id);
+      void loadCompanies();
+    } catch (err: any) {
+      alert(tr(`تعذر إزالة الارتباط: ${err.message}`, `Failed to unlink: ${err.message}`));
     }
   }
 
@@ -556,7 +575,7 @@ export default function CrmCompaniesPage() {
         <div className="fixed inset-0 z-50 flex justify-end bg-black/40">
           <div
             className="h-full w-full max-w-2xl overflow-y-auto border-s border-line bg-surface p-6 shadow-2xl"
-            dir="rtl"
+            dir={dir}
           >
             <div className="flex items-center justify-between border-b border-line pb-4">
               <div className="flex items-center gap-3">
@@ -581,10 +600,10 @@ export default function CrmCompaniesPage() {
                   <h3 className="text-base font-bold text-ink">{detailCompany.company_name}</h3>
                   <p className="text-xs text-muted">
                     {isBrand(detailCompany)
-                      ? 'براند شخصي / صانع محتوى'
+                      ? tr('براند شخصي / صانع محتوى', 'Personal Brand / Content Creator')
                       : isClinic(detailCompany)
-                      ? 'عيادة / مركز طبي'
-                      : detailCompany.industry || 'منشأة تجارية'}
+                      ? tr('عيادة / مركز طبي', 'Clinic / Medical Center')
+                      : detailCompany.industry || tr('منشأة تجارية', 'Commercial Company')}
                   </p>
                 </div>
               </div>
@@ -600,19 +619,19 @@ export default function CrmCompaniesPage() {
               {/* Basic Info Box */}
               <div className="grid grid-cols-2 gap-4 rounded-xl border border-line/60 bg-surface/30 p-4">
                 <div>
-                  <span className="text-muted">المدينة:</span>
+                  <span className="text-muted">{tr('المدينة:', 'City:')}</span>
                   <div className="font-bold text-ink mt-0.5">{detailCompany.city || '—'}</div>
                 </div>
                 <div>
-                  <span className="text-muted">الهاتف:</span>
+                  <span className="text-muted">{tr('الهاتف:', 'Phone:')}</span>
                   <div className="font-bold text-ink font-mono mt-0.5">{detailCompany.phone || '—'}</div>
                 </div>
                 <div>
-                  <span className="text-muted">العنوان:</span>
+                  <span className="text-muted">{tr('العنوان:', 'Address:')}</span>
                   <div className="font-bold text-ink mt-0.5">{detailCompany.address || '—'}</div>
                 </div>
                 <div>
-                  <span className="text-muted">الموقع الإلكتروني:</span>
+                  <span className="text-muted">{tr('الموقع الإلكتروني:', 'Website:')}</span>
                   <div className="font-bold text-amber-500 mt-0.5">{detailCompany.website || '—'}</div>
                 </div>
               </div>
@@ -630,10 +649,19 @@ export default function CrmCompaniesPage() {
                     )}
                     <span>
                       {isBrand(detailCompany)
-                        ? `الأعضاء وصناع المحتوى المرتبطون بالبراند (${detailCompany.contacts?.length || 0})`
+                        ? tr(
+                            `الأعضاء وصناع المحتوى المرتبطون بالبراند (${detailCompany.contacts?.length || 0})`,
+                            `Linked Brand Members & Creators (${detailCompany.contacts?.length || 0})`
+                          )
                         : isClinic(detailCompany)
-                        ? `الأطباء المرتبطون بهذه العيادة (${detailCompany.contacts?.length || 0})`
-                        : `الموظفون والعملاء التابعون للشركة (${detailCompany.contacts?.length || 0})`}
+                        ? tr(
+                            `الأطباء المرتبطون بهذه العيادة (${detailCompany.contacts?.length || 0})`,
+                            `Linked Doctors (${detailCompany.contacts?.length || 0})`
+                          )
+                        : tr(
+                            `الموظفون والعملاء التابعون للشركة (${detailCompany.contacts?.length || 0})`,
+                            `Company Staff & Clients (${detailCompany.contacts?.length || 0})`
+                          )}
                     </span>
                   </div>
 
@@ -644,10 +672,10 @@ export default function CrmCompaniesPage() {
                     <Plus className="h-3.5 w-3.5" />
                     <span>
                       {isBrand(detailCompany)
-                        ? 'إضافة / ربط شخص بالبراند'
+                        ? tr('إضافة / ربط شخص بالبراند', 'Add / Link Brand Member')
                         : isClinic(detailCompany)
-                        ? 'إضافة / ربط دكتور بالعيادة'
-                        : 'إضافة / ربط عميل بالشركة'}
+                        ? tr('إضافة / ربط دكتور بالعيادة', 'Add / Link Doctor')
+                        : tr('إضافة / ربط عميل بالشركة', 'Add / Link Client')}
                     </span>
                   </button>
                 </div>
@@ -656,10 +684,10 @@ export default function CrmCompaniesPage() {
                   <div className="rounded-xl border border-dashed border-line p-6 text-center text-muted">
                     <p className="mb-2">
                       {isBrand(detailCompany)
-                        ? 'لم يتم ربط أعضاء أو أشخاص بهذا البراند بعد'
+                        ? tr('لم يتم ربط أعضاء أو أشخاص بهذا البراند بعد', 'No members or creators linked to this brand yet')
                         : isClinic(detailCompany)
-                        ? 'لم يتم ربط أطباء بهذه العيادة بعد'
-                        : 'لا يوجد عملاء مرتبطون بهذه الشركة بعد'}
+                        ? tr('لم يتم ربط أطباء بهذه العيادة بعد', 'No doctors linked to this clinic yet')
+                        : tr('لا يوجد عملاء مرتبطون بهذه الشركة بعد', 'No clients linked to this company yet')}
                     </p>
                     <button
                       onClick={() => openAddPersonModal(detailCompany)}
@@ -667,7 +695,11 @@ export default function CrmCompaniesPage() {
                     >
                       <Plus className="h-3.5 w-3.5" />
                       <span>
-                        {isClinic(detailCompany) ? 'ربط دكتور بالعيادة الآن' : 'ربط عميل الآن'}
+                        {isClinic(detailCompany)
+                          ? tr('ربط دكتور بالعيادة الآن', 'Link a Doctor Now')
+                          : isBrand(detailCompany)
+                          ? tr('ربط شخص بالبراند الآن', 'Link a Member Now')
+                          : tr('ربط عميل الآن', 'Link a Client Now')}
                       </span>
                     </button>
                   </div>
@@ -694,7 +726,7 @@ export default function CrmCompaniesPage() {
                                 <ExternalLink className="h-3 w-3 text-muted" />
                               </div>
                               <div className="text-[11px] text-muted">
-                                {c.job_title || (isClinic(detailCompany) ? 'طبيب' : 'موظف')}
+                                {c.job_title || (isClinic(detailCompany) ? tr('طبيب', 'Doctor') : tr('موظف', 'Staff'))}
                               </div>
                             </div>
                           </div>
@@ -708,12 +740,21 @@ export default function CrmCompaniesPage() {
                                 className="flex items-center gap-1 rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-2 py-1 text-[11px] font-bold text-emerald-600 hover:bg-emerald-500/20"
                               >
                                 <MessageCircle className="h-3 w-3" />
-                                <span>واتساب</span>
+                                <span>{tr('واتساب', 'WhatsApp')}</span>
                               </a>
                             )}
                             <span className="rounded-md bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-amber-600">
-                              {c.lead_status || 'جديد'}
+                              {c.lead_status || tr('جديد', 'New')}
                             </span>
+                            <button
+                              type="button"
+                              onClick={() => { if (c.id) void handleUnlinkContact(c.id, c.full_name || ''); }}
+                              title={tr('إزالة الارتباط بالعيادة / المنشأة', 'Unlink from clinic/organization')}
+                              className="flex items-center gap-1 rounded-lg border border-rose-500/20 bg-rose-500/10 px-2 py-1 text-[11px] font-bold text-rose-600 hover:bg-rose-500/20 transition"
+                            >
+                              <Unlink className="h-3 w-3" />
+                              <span>{tr('إزالة الارتباط', 'Unlink')}</span>
+                            </button>
                           </div>
                         </div>
                       );
@@ -726,11 +767,11 @@ export default function CrmCompaniesPage() {
               <div>
                 <h4 className="font-bold text-ink mb-2 flex items-center gap-1.5">
                   <Kanban className="h-4 w-4 text-amber-500" />
-                  <span>الصفقات والباقات المرتبطة بهذه المنشأة:</span>
+                  <span>{tr('الصفقات والباقات المرتبطة بهذه المنشأة:', 'Linked Deals & Packages:')}</span>
                 </h4>
                 {!detailCompany.deals || detailCompany.deals.length === 0 ? (
                   <div className="rounded-xl border border-line/60 p-4 text-center text-muted">
-                    لا توجد صفقات مرتبطة حالياً
+                    {tr('لا توجد صفقات مرتبطة حالياً', 'No linked deals currently')}
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -741,7 +782,7 @@ export default function CrmCompaniesPage() {
                       >
                         <div>
                           <div className="font-bold text-ink">{d.deal_name}</div>
-                          <div className="text-[11px] text-muted">المرحلة: {d.deal_stage}</div>
+                          <div className="text-[11px] text-muted">{tr('المرحلة:', 'Stage:')} {d.deal_stage}</div>
                         </div>
                         <div className="font-black text-amber-500">
                           {Number(d.deal_amount).toLocaleString('en-US')} {d.currency === 'EGP' || !d.currency ? tr('ج.م', 'EGP') : d.currency}

@@ -80,13 +80,13 @@ adminRouter.get('/status', async (_req, res) => {
     let isBrandManager = false;
     let isClientBrand = false;
 
-    // If not a Tungsten internal platform user, check workspace memberships for client company or brand accounts
     let isClinicUser = false;
     let clinicName: string | null = null;
     let clinicRole: string | null = null;
 
+    const adminClient = getDatabaseAdmin();
+
     if (!isAdmin && !isOwner && !isManager && !isSales) {
-      const adminClient = getDatabaseAdmin();
       const { data: memberships } = await adminClient
         .from('crm_workspace_members')
         .select(`
@@ -107,7 +107,20 @@ adminRouter.get('/status', async (_req, res) => {
         for (const m of memberships) {
           const ws: any = m.crm_workspaces;
           if (ws && ws.is_active) {
-            if (ws.workspace_type === 'client_company') {
+            if (ws.workspace_type === 'tungsten_internal') {
+              if (m.role === 'owner') {
+                isAdmin = true;
+                isOwner = true;
+                internalRole = 'owner';
+                break;
+              } else if (m.role === 'manager') {
+                isManager = true;
+                internalRole = 'manager';
+              } else if (m.role === 'sales') {
+                isSales = true;
+                internalRole = 'sales';
+              }
+            } else if (ws.workspace_type === 'client_company') {
               isClientCompany = true;
               if (m.role === 'company_owner' || m.role === 'owner') {
                 isOwner = true;
@@ -145,33 +158,28 @@ adminRouter.get('/status', async (_req, res) => {
           }
         }
       }
+    }
 
-      // If not any internal, client company, or client brand role, verify if user belongs to clinics
-      if (!isCompanyOwner && !isCompanyManager && !isBrandOwner && !isBrandManager && !isClientCompany && !isClientBrand && !isSales && !internalRole) {
-        const { data: cm } = await adminClient
-          .from('clinic_memberships')
-          .select(`
-            role,
-            clinic_id,
-            clinics (
-              id,
-              name
-            )
-          `)
-          .eq('user_id', auth.userId)
-          .eq('is_active', true)
-          .limit(1)
-          .maybeSingle();
+    // Check active clinic memberships regardless of CRM role so dual-access users can switch views
+    const { data: cm } = await adminClient
+      .from('clinic_memberships')
+      .select(`
+        role,
+        clinic_id,
+        clinics (
+          id,
+          name
+        )
+      `)
+      .eq('user_id', auth.userId)
+      .eq('is_active', true)
+      .limit(1)
+      .maybeSingle();
 
-        if (cm) {
-          isClinicUser = true;
-          clinicRole = cm.role;
-          clinicName = (cm.clinics as any)?.name || 'العيادة';
-        } else {
-          // If the user has no clinic either, do not force clinic user mode
-          isClinicUser = false;
-        }
-      }
+    if (cm) {
+      isClinicUser = true;
+      clinicRole = cm.role;
+      clinicName = (cm.clinics as any)?.name || 'العيادة';
     }
 
     res.json({

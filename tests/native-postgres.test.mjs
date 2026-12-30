@@ -30,6 +30,9 @@ test('native PostgreSQL application integration', { skip: !enabled }, async t =>
   const known = [];
   let browser;
   const realFetch = globalThis.fetch;
+  const originalChatWebhook = process.env.TUNGSTEN_CHAT_WEBHOOK_URL;
+  process.env.TUNGSTEN_CHAT_WEBHOOK_URL = ''; // disposable fixtures must not notify an external Chat service
+
 
   async function request(path, token, method='GET', body, extra={}) {
     const response = await realFetch(base+path, { method, headers: {
@@ -48,6 +51,25 @@ test('native PostgreSQL application integration', { skip: !enabled }, async t =>
   function ok(result) { assert.equal(result.error,null,result.error?.message); return result.data; }
 
   try {
+    await t.test('PR6 native migration applies on a disposable database and can be repeated', async () => {
+      const migration = await readFile(new URL('../scripts/migrations/20261230163200_pr6_native_roles_and_lead_status.sql', import.meta.url), 'utf8');
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await admin.query('BEGIN');
+        try {
+          await admin.query(migration);
+          await admin.query('COMMIT');
+        } catch (error) {
+          await admin.query('ROLLBACK');
+          throw error;
+        }
+      }
+      const { rows } = await admin.query(`SELECT column_name,is_nullable,column_default
+        FROM information_schema.columns WHERE table_schema='public' AND table_name='crm_contacts'
+        AND column_name IN ('phone_number','meeting_status') ORDER BY column_name`);
+      assert.deepEqual(rows.map(r=>[r.column_name,r.is_nullable]), [['meeting_status','YES'],['phone_number','YES']]);
+      assert.equal(rows[0].column_default, null);
+      assert.equal((await admin.query("SELECT count(*)::int AS n FROM supabase_migrations.schema_migrations WHERE version='20261230163200'")).rows[0].n, 1);
+    });
     await admin.query('BEGIN');
     for (const [name,id] of Object.entries(users)) await admin.query(`INSERT INTO auth.users
       (id,aud,role,email,encrypted_password,email_confirmed_at,raw_user_meta_data,raw_app_meta_data,created_at,updated_at,is_sso_user,is_anonymous)
@@ -175,14 +197,22 @@ test('native PostgreSQL application integration', { skip: !enabled }, async t =>
     });
 
     await t.test('Meta webhook rejects bad signatures and stores one copy of a valid event',async()=>{
-      const body=JSON.stringify({object:'page',entry:[]});
-      const digest=createHash('sha256').update(body).digest('hex');
-      const post=signature=>realFetch(base+'/webhook',{method:'POST',headers:{'Content-Type':'application/json',...(signature?{'x-hub-signature-256':signature}:{})},body});
-      assert.equal((await post()).status,403);
-      assert.equal((await post('sha256='+'0'.repeat(64))).status,403);
-      const signature='sha256='+createHmac('sha256',process.env.META_APP_SECRET).update(body).digest('hex');
-      assert.equal((await post(signature)).status,200); assert.equal((await post(signature)).status,200);
-      assert.equal((await admin.query('SELECT count(*)::int AS n FROM public.meta_webhook_inbox WHERE payload_hash=$1',[digest])).rows[0].n,1);
+      // Use a synthetic secret even when the isolated test does not load .env.
+      const previousMetaSecret = process.env.META_APP_SECRET;
+      process.env.META_APP_SECRET = 'native-test-only-meta-secret';
+      try {
+        const body=JSON.stringify({object:'page',entry:[]});
+        const digest=createHash('sha256').update(body).digest('hex');
+        const post=signature=>realFetch(base+'/webhook',{method:'POST',headers:{'Content-Type':'application/json',...(signature?{'x-hub-signature-256':signature}:{})},body});
+        assert.equal((await post()).status,403);
+        assert.equal((await post('sha256='+'0'.repeat(64))).status,403);
+        const signature='sha256='+createHmac('sha256',process.env.META_APP_SECRET).update(body).digest('hex');
+        assert.equal((await post(signature)).status,200); assert.equal((await post(signature)).status,200);
+        assert.equal((await admin.query('SELECT count(*)::int AS n FROM public.meta_webhook_inbox WHERE payload_hash=$1',[digest])).rows[0].n,1);
+      } finally {
+        if (previousMetaSecret === undefined) delete process.env.META_APP_SECRET;
+        else process.env.META_APP_SECRET = previousMetaSecret;
+      }
     });
 
     await t.test('SocialLens receiver and logs enforce authentication and workspace ownership',async()=>{
@@ -206,6 +236,66 @@ test('native PostgreSQL application integration', { skip: !enabled }, async t =>
         lead_id:'NATIVE-SOCIALLENS',full_name:'Actual external input',phone:'+201099995555',sales_email:'native-a@example.invalid',
       },{'x-webhook-secret':process.env.SOCIALLENS_WEBHOOK_SECRET});
       assert.equal(replay.status,200,JSON.stringify(replay.body));assert.equal(replay.body.data.contact_id,imported.id);
+    });
+
+    await t.test('large lead lists, search, totals, and dashboard use all visible rows', async () => {
+      await admin.query('BEGIN');
+      try {
+        await admin.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({sub:users.a,role:'authenticated'})]);
+        await admin.query(`INSERT INTO public.crm_contacts
+          (workspace_id,lead_id,full_name,phone_number,social_profile_link,source_platform,ad_id,lead_status,contact_owner_id,created_by)
+          SELECT $1,'bulk-fixture-'||n, CASE WHEN n=1005 THEN 'Bulk fixture (comma, yes)' ELSE 'Bulk fixture '||n END,
+            '+999' || lpad(n::text,9,'0'),'-','Bulk Fixture','-','جديد',$2,$2
+          FROM generate_series(1,1005) n`, [workspaces.a, users.a]);
+        await admin.query('COMMIT');
+      } catch (error) { await admin.query('ROLLBACK'); throw error; }
+      const endpoint = `/api/crm/workspaces/${workspaces.a}/contacts`;
+      const search = encodeURIComponent('Bulk fixture');
+      const first = await request(`${endpoint}?q=${search}&limit=100&offset=0&exclude_converted=true`, tokens.a);
+      const last = await request(`${endpoint}?q=${search}&limit=100&offset=1000&exclude_converted=true`, tokens.a);
+      assert.equal(first.status, 200, JSON.stringify(first.body));
+      assert.equal(last.status, 200, JSON.stringify(last.body));
+      assert.equal(first.body.total, 1005);
+      assert.equal(first.body.counts.all, 1005);
+      assert.equal(first.body.data.length, 100);
+      assert.equal(last.body.data.length, 5);
+      assert.equal(new Set([...first.body.data,...last.body.data].map(c=>c.id)).size,105);
+      const exact = await request(`${endpoint}?q=${encodeURIComponent('comma, yes')}`,tokens.a);
+      assert.equal(exact.body.total,1,JSON.stringify(exact.body));
+      const hidden = await request(`${endpoint}?q=${search}`,tokens.b);
+      assert.equal(hidden.body.total,0,JSON.stringify(hidden.body));
+      const expected = (await admin.query('SELECT count(*)::int AS n FROM public.crm_contacts WHERE workspace_id=$1',[workspaces.a])).rows[0].n;
+      const dashboard = await request(`/api/crm/workspaces/${workspaces.a}/dashboard`,tokens.a);
+      assert.equal(dashboard.status,200,JSON.stringify(dashboard.body));
+      assert.equal(dashboard.body.metrics.totalContacts,expected);
+      const analytics = await request(`/api/crm/workspaces/${workspaces.a}/analytics`,tokens.a);
+      assert.equal(analytics.status,200,JSON.stringify(analytics.body));
+      assert.equal(analytics.body.platforms['Bulk Fixture'].total,1005);
+    });
+
+    await t.test('company sales can own email-only contacts and cannot inspect an unrelated linked deal', async () => {
+      await admin.query("INSERT INTO public.crm_workspace_members(workspace_id,user_id,role) VALUES($1,$2,'sales')", [workspaces.a,users.b]);
+      const endpoint = `/api/crm/workspaces/${workspaces.a}/contacts`;
+      const created = await request(endpoint,tokens.b,'POST',{full_name:'Synthetic email-only fixture', email:'email-only-fixture@example.invalid'});
+      assert.equal(created.status,201,JSON.stringify(created.body));
+      const c=created.body.data;
+      assert.equal(c.phone_number,null);
+      assert.equal(c.meeting_status,null);
+      assert.equal(c.contact_owner_id,users.b);
+      assert.match(c.lead_id,/^SL-[0-9a-f-]{36}$/);
+      await admin.query('BEGIN');
+      try {
+        await admin.query("SELECT set_config('request.jwt.claims',$1,true)",[JSON.stringify({sub:users.a,role:'authenticated'})]);
+        const deal = (await admin.query(`INSERT INTO public.crm_deals(workspace_id,deal_name,deal_owner_id,deal_amount,created_by)
+          VALUES($1,'Owner-only fixture deal',$2,123,$2) RETURNING id`,[workspaces.a,users.a])).rows[0];
+        await admin.query('INSERT INTO public.crm_deal_contacts(workspace_id,deal_id,contact_id) VALUES($1,$2,$3)',[workspaces.a,deal.id,c.id]);
+        await admin.query('COMMIT');
+        const salesView = await request(`${endpoint}?q=${encodeURIComponent(c.lead_id)}`,tokens.b);
+        const ownerView = await request(`${endpoint}?q=${encodeURIComponent(c.lead_id)}`,tokens.a);
+        assert.equal(salesView.status,200,JSON.stringify(salesView.body));
+        assert.equal(salesView.body.data[0].deal_id,null);
+        assert.equal(ownerView.body.data[0].deal_id,deal.id);
+      } catch (error) { await admin.query('ROLLBACK'); throw error; }
     });
 
     await t.test('browser auth client validates a persisted session after reload and clears revoked sessions',async()=>{
@@ -239,9 +329,12 @@ test('native PostgreSQL application integration', { skip: !enabled }, async t =>
       assert.equal(last.status,429);
       for(const original of originals) assert.equal((await admin.query('SELECT encrypted_password FROM auth.users WHERE id=$1',[original.id])).rows[0].encrypted_password,original.encrypted_password);
     });
+
   } finally {
     browser?.clearInvalidSession();
     globalThis.fetch=realFetch;
+    if (originalChatWebhook === undefined) delete process.env.TUNGSTEN_CHAT_WEBHOOK_URL;
+    else process.env.TUNGSTEN_CHAT_WEBHOOK_URL = originalChatWebhook;
     await new Promise(resolve=>server.close(resolve));
     await closeDatabase();
     await admin.end();

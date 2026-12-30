@@ -5,7 +5,7 @@ import { useGet } from '../../hooks/useGet';
 import QueryState from '../../components/QueryState';
 import Preferences from '../../components/Preferences';
 import { teamCopy } from './team.copy';
-import { UserRound } from 'lucide-react';
+import { UserRound, Trash2, Eye, EyeOff } from 'lucide-react';
 import ChoiceSelect from '../../components/ChoiceSelect';
 
 type Role = keyof typeof teamCopy.en.roles;
@@ -35,6 +35,7 @@ type Directory = {
 type Notice =
   | 'created'
   | 'saved'
+  | 'deleted'
   | 'failed'
   | 'exists'
   | 'config'
@@ -112,9 +113,10 @@ function MembershipEditor({
 
 export default function TeamPage({ token }: { token: string }) {
   const { i18n } = useTranslation();
+  const ar = i18n.resolvedLanguage === 'ar';
 
   const c = teamCopy[
-    i18n.resolvedLanguage === 'ar' ? 'ar' : 'en'
+    ar ? 'ar' : 'en'
   ];
 
   const query = useGet<Directory>('/api/admin/team', token);
@@ -124,6 +126,7 @@ export default function TeamPage({ token }: { token: string }) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const lock = useRef(false);
@@ -193,34 +196,67 @@ export default function TeamPage({ token }: { token: string }) {
     }
   }
 
+  async function deleteUser(user: { id: string; full_name: string; email: string | null }) {
+    if (lock.current) return;
+    const label = user.email ? `${user.full_name} (${user.email})` : user.full_name;
+    if (!window.confirm(`${c.confirmDelete}\n\n${label}`)) return;
+
+    lock.current = true;
+    setBusy(true);
+    setNotice(null);
+
+    try {
+      const response = await fetch(`/api/admin/team/users/${user.id}`, {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+
+      if (!response.ok) {
+        setNotice(response.status === 403 ? 'forbidden' : 'failed');
+        return;
+      }
+
+      setSelectedId('');
+      setNotice('deleted');
+      query.retry();
+    } catch {
+      setNotice('failed');
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  }
+
   return (
     <main className="page-backdrop min-h-dvh p-4 sm:p-8">
       <div className="mx-auto max-w-5xl">
-        <header className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
-          <div className="flex flex-wrap items-center gap-2">
+        <header className="mb-6 flex items-center justify-between gap-3 border-b border-line pb-4">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-x-auto whitespace-nowrap py-0.5">
             <Link to="/crm/dashboard" className="control text-xs font-bold">
-              ← العودة للـ CRM
+              {ar ? '← العودة للـ CRM' : '← Back to CRM'}
             </Link>
             <Link
               to="/admin/setup"
               className="rounded-xl px-3 py-1.5 text-xs font-medium text-muted hover:bg-surface hover:text-ink transition"
             >
-              🏥 العملاء والخدمات (العيادات)
+              🏥 {ar ? 'العملاء والخدمات (العيادات)' : 'Clients & Services'}
             </Link>
             <Link
               to="/admin/companies-setup"
               className="rounded-xl px-3 py-1.5 text-xs font-medium text-muted hover:bg-surface hover:text-ink transition"
             >
-              🏢 حسابات وموظفي الشركات
+              🏢 {ar ? 'حسابات وموظفي الشركات' : 'Company Accounts'}
             </Link>
             <Link
               to="/admin/individuals-setup"
               className="rounded-xl px-3 py-1.5 text-xs font-medium text-muted hover:bg-surface hover:text-ink transition"
             >
-              👤 حسابات وموظفي الأفراد
+              👤 {ar ? 'حسابات وموظفي الأفراد' : 'Individual Accounts'}
             </Link>
             <span className="rounded-xl px-3 py-1.5 text-xs font-bold bg-amber-500 text-white shadow-sm">
-              👥 فريق عمل العيادات
+              👥 {ar ? 'فريق عمل العيادات' : 'Clinics Team'}
             </span>
           </div>
           <Preferences />
@@ -292,19 +328,29 @@ export default function TeamPage({ token }: { token: string }) {
 
                 <label className="grid gap-2">
                   {c.password}
-                  <input
-                    className="field"
-                    required
-                    type="password"
-                    minLength={12}
-                    maxLength={128}
-                    dir="ltr"
-                    autoComplete="new-password"
-                    value={password}
-                    onChange={event =>
-                      setPassword(event.target.value)
-                    }
-                  />
+                  <div className="relative">
+                    <input
+                      className="field w-full pr-9"
+                      required
+                      type={showPassword ? 'text' : 'password'}
+                      minLength={12}
+                      maxLength={128}
+                      dir="ltr"
+                      autoComplete="new-password"
+                      value={password}
+                      onChange={event =>
+                        setPassword(event.target.value)
+                      }
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword(v => !v)}
+                      aria-label={showPassword ? (ar ? 'إخفاء كلمة المرور' : 'Hide password') : (ar ? 'إظهار كلمة المرور' : 'Show password')}
+                      className="absolute inset-y-0 right-0 flex items-center px-2.5 text-muted hover:text-ink transition"
+                    >
+                      {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </button>
+                  </div>
                   <small className="text-muted">
                     {c.passwordHint}
                   </small>
@@ -335,6 +381,26 @@ export default function TeamPage({ token }: { token: string }) {
                   ]}
                 />
               </div>
+
+              {selected && (
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-500/25 bg-rose-500/5 px-4 py-3">
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-bold text-ink">{selected.full_name}</div>
+                    {selected.email && (
+                      <div className="truncate text-xs text-muted" dir="ltr">{selected.email}</div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void deleteUser(selected)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50 transition"
+                  >
+                    <Trash2 size={14} />
+                    <span>{c.deleteAccount}</span>
+                  </button>
+                </div>
+              )}
 
               <p className="mb-5 text-sm text-muted">
                 {c.scope}

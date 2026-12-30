@@ -1,0 +1,57 @@
+{
+  "expo": {
+    "name": "Tungsten CRM APP",
+    "slug": "tungsten-crm-app",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "scheme": "tungstencrm",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#FFC208"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.tungsten.crmapp",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "package": "com.tungsten.crmapp",
+      "adaptiveIcon": {
+        "backgroundColor": "#FFC208",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true
+          }
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "0bbd0448-445b-46a4-9501-41a1cc041ac2"
+      }
+    },
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/0bbd0448-445b-46a4-9501-41a1cc041ac2"
+    }
+  }
+}

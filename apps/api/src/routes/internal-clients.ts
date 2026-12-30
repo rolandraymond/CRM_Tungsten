@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { requireAuth } from '../middleware/require-auth.js';
 import { createUserDatabaseClient } from '../lib/database.js';
+import { emitChatWebhook } from '../lib/chat-webhook.js';
 
 export const internalClientsRouter = Router();
 
@@ -135,6 +136,22 @@ internalClientsRouter.post('/', async (req, res) => {
       return;
     }
 
+    emitChatWebhook({
+      eventType: 'client.created',
+      sourceId: `tungsten_client_${data.id}`,
+      title: `عميل: ${data.client_name}${data.company_name ? ` (${data.company_name})` : ''}`,
+      content: [
+        `العميل: ${data.client_name}`,
+        data.company_name ? `الشركة/العيادة: ${data.company_name}` : null,
+        data.service_requested ? `الخدمة المطلوبة: ${data.service_requested}` : null,
+        `الحالة: ${data.status} | قيمة الصفقة: ${data.deal_value ?? 0}`,
+        data.creator?.full_name ? `أضافه: ${data.creator.full_name}` : null,
+        data.sales_rep?.full_name ? `مسؤول المبيعات: ${data.sales_rep.full_name}` : null,
+        data.notes ? `ملاحظات: ${data.notes}` : null,
+      ].filter(Boolean).join('\n'),
+      metadata: { table: 'tungsten_clients', clientId: data.id, status: data.status },
+    });
+
     res.status(201).json({ data });
   } catch {
     res.status(502).json({ error: { code: 'CLIENT_CREATE_FAILED' } });
@@ -186,6 +203,22 @@ internalClientsRouter.put('/:id', async (req, res) => {
       });
       return;
     }
+
+    emitChatWebhook({
+      eventType: 'client.updated',
+      sourceId: `tungsten_client_${data.id}`,
+      title: `عميل: ${data.client_name}${data.company_name ? ` (${data.company_name})` : ''}`,
+      content: [
+        `العميل: ${data.client_name}`,
+        data.company_name ? `الشركة/العيادة: ${data.company_name}` : null,
+        data.service_requested ? `الخدمة المطلوبة: ${data.service_requested}` : null,
+        `الحالة: ${data.status} | قيمة الصفقة: ${data.deal_value ?? 0}`,
+        data.creator?.full_name ? `أضافه: ${data.creator.full_name}` : null,
+        data.sales_rep?.full_name ? `مسؤول المبيعات: ${data.sales_rep.full_name}` : null,
+        data.notes ? `ملاحظات: ${data.notes}` : null,
+      ].filter(Boolean).join('\n'),
+      metadata: { table: 'tungsten_clients', clientId: data.id, status: data.status },
+    });
 
     res.json({ data });
   } catch {
